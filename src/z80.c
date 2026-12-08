@@ -52,9 +52,9 @@ void z80_step(z80* const z) {
     uint8_t op = nextb(z);
     z->cyc += 4;
 
-    // Acelerador de loop ocioso: DEC BC (0B) + LD A,B (78) + OR C (B1) + JR NZ,-6 (20 FA)
+    // Acelerador de loop ocioso: DEC BC (0B) + LD A,B (78) + OR C (B1) + JR NZ,-5 (20 FB)
     if (op == 0x0B && rb(z, z->pc) == 0x78 && rb(z, z->pc + 1) == 0xB1 &&
-        rb(z, z->pc + 2) == 0x20 && rb(z, z->pc + 3) == 0xFA) {
+        rb(z, z->pc + 2) == 0x20 && rb(z, z->pc + 3) == 0xFB) {
         z->b = 0;
         z->c = 0;
         z->a = 0;
