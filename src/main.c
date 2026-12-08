@@ -2,11 +2,11 @@
 
 #define MD_PSG_PORT (*(volatile u8*)0xC00011)
 
-// 8KB de RAM física exata do Master System (libera 24KB para o VDP/DMA do SGDK)
+// 8KB de RAM física exata do Master System
 u8 sms_mem[0x2000];
-u8 sms_iff1 = 0;
+u8 sms_iff1 = 1;
 
-// Estado do VDP Master System (16KB VRAM + tabelas leves)
+// Estado do VDP Master System
 u8 sms_vram[0x4000];
 u8 sms_cram[32];
 u8 sms_vdp_regs[16];
@@ -20,6 +20,7 @@ u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u8 tiles_need_update = 0;
+u16 vdp_writes_count = 0;
 
 extern void akmw_init_native();
 extern void akmw_frame_native();
@@ -57,6 +58,7 @@ __attribute__((used)) void bridge_port_out(u8 port, u8 val) {
     if ((port & 0xC0) == 0x40) {
         MD_PSG_PORT = val;
     } else if ((port & 0xC0) == 0x80) {
+        vdp_writes_count++;
         if (!(port & 1)) {
             vdp_latch = 0;
             vdp_read_buffer = val;
@@ -218,6 +220,47 @@ asm(
     "    rts\n"
 );
 
+void render_sms_sprites() {
+    u16 sat_base = (sms_vdp_regs[5] & 0x7E) << 7;
+    if (sat_base == 0) sat_base = 0x3F00;
+
+    u16 pat_base = (sms_vdp_regs[6] & 0x04) ? 256 : 0;
+    u8 tall_sprites = (sms_vdp_regs[1] & 0x02) ? 1 : 0;
+    u8 sprite_size = tall_sprites ? SPRITE_SIZE(1, 2) : SPRITE_SIZE(1, 1);
+
+    u16 i;
+    u16 md_spr_idx = 0;
+
+    for (i = 0; i < 64; i++) {
+        u8 sy = sms_vram[(sat_base + i) & 0x3FFF];
+        if (sy == 0xD0) break;
+
+        u8 sx = sms_vram[(sat_base + 0x80 + i * 2) & 0x3FFF];
+        u8 tile = sms_vram[(sat_base + 0x80 + i * 2 + 1) & 0x3FFF];
+
+        if (tall_sprites) tile &= 0xFE;
+        u16 final_tile = pat_base + tile;
+
+        if (final_tile < 512 && sy < 224) {
+            s16 pos_x = (s16)sx + 32;
+            s16 pos_y = (s16)sy + 1 + 16;
+
+            VDP_setSpriteFull(md_spr_idx, pos_x, pos_y, sprite_size,
+                TILE_ATTR_FULL(PAL1, 1, FALSE, FALSE, TILE_USER_INDEX + final_tile),
+                md_spr_idx + 1);
+            md_spr_idx++;
+        }
+    }
+
+    if (md_spr_idx > 0) {
+        VDP_setSpriteLink(md_spr_idx - 1, 0);
+    } else {
+        VDP_setSpritePosition(0, -32, -32);
+        VDP_setSpriteLink(0, 0);
+    }
+    VDP_updateSprites(md_spr_idx > 0 ? md_spr_idx : 1, CPU);
+}
+
 void render_sms_frame() {
     static u32 md_tile_buf[8];
     u16 i, tx, ty;
@@ -259,17 +302,21 @@ void render_sms_frame() {
 
     VDP_setHorizontalScroll(BG_A, (s16)sms_vdp_regs[8]);
     VDP_setVerticalScroll(BG_A, (s16)sms_vdp_regs[9]);
+    render_sms_sprites();
 }
 
 int main() {
+    char dbg[32];
+    u16 frame = 0;
+
     VDP_setScreenWidth320();
     JOY_init();
 
     PAL_setColor(0, RGB3_3_3_TO_VDPCOLOR(1, 2, 5));
     PAL_setColor(15, RGB3_3_3_TO_VDPCOLOR(7, 7, 7));
-    VDP_drawText("AKMW NATIVO 68000 - INICIANDO...", 4, 2);
 
     akmw_init_native();
+    sms_iff1 = 1;
 
     while (1) {
         vdp_status |= 0x80;
@@ -277,6 +324,10 @@ int main() {
             akmw_frame_native();
         }
         render_sms_frame();
+
+        sprintf(dbg, "F:%04X VDP:%04X", frame++, vdp_writes_count);
+        VDP_drawText(dbg, 2, 27);
+
         SYS_doVBlankProcess();
     }
 
