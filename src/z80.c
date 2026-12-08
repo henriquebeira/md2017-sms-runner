@@ -52,16 +52,23 @@ void z80_step(z80* const z) {
     uint8_t op = nextb(z);
     z->cyc += 4;
 
-    // Acelerador de loop ocioso: DEC BC (0B) + LD A,B (78) + OR C (B1) + JR NZ,-5 (20 FB)
+    // 1. Acelerador de delay de boot: DEC BC (0B) + LD A,B (78) + OR C (B1) + JR NZ,-5 (20 FB)
     if (op == 0x0B && rb(z, z->pc) == 0x78 && rb(z, z->pc + 1) == 0xB1 &&
         rb(z, z->pc + 2) == 0x20 && rb(z, z->pc + 3) == 0xFB) {
-        z->b = 0;
-        z->c = 0;
-        z->a = 0;
-        z->f = ZF | PF;
-        z->pc += 4;
-        z->cyc += 64;
+        z->b = 0; z->c = 0; z->a = 0; z->f = ZF | PF;
+        z->pc += 4; z->cyc += 64;
         return;
+    }
+
+    // 2. Acelerador de espera de VBlank: LD A,(HL) (7E) + OR A (B7) + JR NZ,-4 (20 FC)
+    if (op == 0x7E && z->iff1 && rb(z, z->pc) == 0xB7 &&
+        rb(z, z->pc + 1) == 0x20 && rb(z, z->pc + 2) == 0xFC) {
+        uint8_t flag = rb(z, GET_HL());
+        if (flag != 0) {
+            z->pc--; // Volta para 7E e entra em estado ocioso até a interrupção VBlank
+            z->halted = true;
+            return;
+        }
     }
 
     if (op >= 0x40 && op <= 0x7F) {
@@ -172,5 +179,11 @@ void z80_step(z80* const z) {
 
 void z80_step_n(z80* const z, unsigned cycles) {
     unsigned long target = z->cyc + cycles;
-    while (z->cyc < target) z80_step(z);
+    while (z->cyc < target) {
+        if (z->halted && !z->int_pending && !z->nmi_pending) {
+            z->cyc = target;
+            break;
+        }
+        z80_step(z);
+    }
 }
