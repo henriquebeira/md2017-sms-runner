@@ -81,11 +81,23 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
 
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
-  print(f"Ordem inicial: {[f.name for f in asm_files[:5]]}")
+  print("Arquivos encontrados:", [f.name for f in asm_files])
+
+  # Mostra as primeiras 40 linhas não vazias do arquivo principal para confirmar os vetores
+  if asm_files:
+    sample = [
+        l.strip()
+        for l in asm_files[0].read_text(encoding="utf-8", errors="ignore").splitlines()
+        if l.strip() and not l.strip().startswith(";")
+    ][:35]
+    print("--- TOPO DO ARQUIVO PRINCIPAL ---")
+    for s in sample:
+      print("  ", s)
 
   labels = set()
   defines = {}
   raw_lines = []
+  emitted_list = []
   emitted_labels = {
       "akmw_init_native",
       "akmw_frame_native",
@@ -117,6 +129,7 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
           labels.add(s_lbl)
           labels.add(lbl_name)
           emitted_labels.add(s_lbl)
+          emitted_list.append(s_lbl)
           raw_lines.append(f"__LABEL__:{s_lbl}")
         rest = m_lbl.group(2).strip()
         if rest:
@@ -124,24 +137,25 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       else:
         raw_lines.append(clean)
 
+  print("Primeiras 25 labels:", emitted_list[:25])
+
   boot_target = next(
       (
           l
-          for l in emitted_labels
-          if l in ("akmw_reset", "akmw_init", "akmw_start", "akmw_main", "akmw_boot")
+          for l in emitted_list
+          if any(k in l.lower() for k in ("reset", "boot", "init", "start", "main"))
       ),
-      "akmw_entry_point",
+      emitted_list[0] if emitted_list else "akmw_entry_point",
   )
   vblank_target = next(
       (
           l
-          for l in emitted_labels
-          if l in ("akmw_vblank", "akmw_irq", "akmw_interrupt", "akmw_vblankHandler")
-          or "vblank" in l.lower()
+          for l in emitted_list
+          if any(k in l.lower() for k in ("vblank", "irq", "interrupt", "frame"))
       ),
       "akmw_vblank_fallback",
   )
-  print(f"Entry point: {boot_target} | VBlank: {vblank_target}")
+  print(f"Boot selecionado: {boot_target} | VBlank selecionado: {vblank_target}")
 
   output_asm = [
       "/* GERADO AUTOMATICAMENTE POR z80_to_68k.py A PARTIR DE AKMW */",
