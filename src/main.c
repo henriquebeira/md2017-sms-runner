@@ -212,9 +212,6 @@ int main() {
     cpu.port_in = port_in;
     cpu.port_out = port_out;
 
-    // Executa o atraso inicial de boot do hardware SMS antes de entrar no loop de 60 FPS
-    z80_step_n(&cpu, 250000);
-
     while (1) {
         u16 joy = JOY_readJoypad(JOY_1);
 
@@ -223,7 +220,9 @@ int main() {
         }
         prev_joy = joy;
 
-        z80_step_n(&cpu, 30000);
+        // Turbo automático durante o boot (enquanto vram_writes == 0) para pular o delay inicial
+        u32 cycles_this_frame = (vram_writes == 0) ? 150000 : 35000;
+        z80_step_n(&cpu, cycles_this_frame);
 
         vdp_status |= 0x80;
         if (sms_vdp_regs[1] & 0x20) {
