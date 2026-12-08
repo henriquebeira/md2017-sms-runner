@@ -22,8 +22,7 @@ u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u8 tiles_need_dma = 0;
-unsigned long frame_start_cyc = 0;
-u32 frame_cycles_target = 22000;
+u8 current_scanline = 0;
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
 
@@ -82,10 +81,7 @@ static void wb(void* userdata, uint16_t addr, uint8_t val) {
 static uint8_t port_in(z80* const z, uint8_t port) {
     if ((port & 0xC0) == 0x40) {
         if (port & 1) return (uint8_t)(z->cyc >> 2);
-        u32 elapsed = (u32)(z->cyc - frame_start_cyc);
-        u16 line = (u16)((elapsed * 262) / frame_cycles_target);
-        if (line > 218) line -= 6;
-        return (uint8_t)(line & 0xFF);
+        return current_scanline;
     } else if ((port & 0xC0) == 0x80) {
         if (port & 1) {
             u8 st = vdp_status;
@@ -257,6 +253,7 @@ void render_sms_frame() {
 
 int main() {
     u16 prev_joy = 0;
+    u8 line_counter = 0xFF;
 
     VDP_setScreenWidth320();
     JOY_init();
@@ -269,19 +266,37 @@ int main() {
 
     while (1) {
         u16 joy = JOY_readJoypad(JOY_1);
+        u16 slice;
 
         if ((joy & BUTTON_START) && !(prev_joy & BUTTON_START)) {
             z80_gen_nmi(&cpu);
         }
         prev_joy = joy;
 
-        frame_start_cyc = cpu.cyc;
-        z80_step_n(&cpu, frame_cycles_target);
+        // Simula as linhas visiveis (192 linhas divididas em 12 fatias de 16 linhas)
+        // para disparar interrupcoes de linha (Reg 10 / IE1) usadas no pergaminho do mapa
+        for (slice = 0; slice < 12; slice++) {
+            current_scanline = (u8)(slice * 16);
+            z80_step_n(&cpu, 3000);
 
+            if (line_counter < 16) {
+                line_counter = sms_vdp_regs[10];
+                if (sms_vdp_regs[0] & 0x10) {
+                    z80_gen_int(&cpu, 0xFF);
+                }
+            } else {
+                line_counter -= 16;
+            }
+        }
+
+        // Periodo de VBlank (linhas 192..261)
+        current_scanline = 192;
+        line_counter = sms_vdp_regs[10];
         vdp_status |= 0x80;
         if (sms_vdp_regs[1] & 0x20) {
             z80_gen_int(&cpu, 0xFF);
         }
+        z80_step_n(&cpu, 9000);
 
         render_sms_frame();
         SYS_doVBlankProcess();
