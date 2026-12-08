@@ -70,7 +70,7 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
       list(akmw_src_dir.rglob("*.asm")) + list(akmw_src_dir.rglob("*.inc"))
   )
   filtered = [f for f in all_files if "rev0" not in f.name.lower()]
-  priority = ["sms.asm", "game.asm", "init.asm", "header.asm"]
+  priority = ["akmw.asm", "sms.asm", "game.asm", "init.asm", "header.asm"]
   main_candidates = []
   for p_name in priority:
     main_candidates.extend([f for f in filtered if f.name.lower() == p_name])
@@ -80,6 +80,13 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
 
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
+
+  if asm_files and asm_files[0].name.lower() == "akmw.asm":
+    print("--- CONTEÚDO DE akmw.asm ---")
+    for l in asm_files[0].read_text(encoding="utf-8", errors="ignore").splitlines():
+      s = l.split(";")[0].strip()
+      if s:
+        print("  ", s)
 
   labels = set()
   defines = {}
