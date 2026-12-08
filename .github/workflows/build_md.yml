@@ -1,0 +1,37 @@
+name: Build ROM Mega Drive 2017
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Preparar ROM SMS com Python
+        run: python prepare_rom.py
+
+      - name: Compilar ROM de Mega Drive via Docker SGDK
+        run: |
+          docker run --rm -v "$PWD":/src ghcr.io/stephane-d/sgdk:latest
+
+      - name: Renomear e validar ROM final (8 caracteres)
+        run: |
+          mkdir -p dist
+          cp out/rom.bin dist/ALEXKIDD.bin
+
+      - name: Disponibilizar ROM para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: ROM-MegaDrive2017
+          path: dist/ALEXKIDD.bin
