@@ -25,11 +25,10 @@ def prepare():
   # Salva o binário limpo para o compilador de recursos do SGDK
   CLEAN_ROM_PATH.write_bytes(data)
 
-  # Gera o arquivo resources.res alinhando a ROM em 32KB (32768 bytes)
-  # Isso facilita o acesso rápido aos bancos de memória (Pages 0, 1, 2) do SMS
+  # O rescomp resolve o caminho relativo à pasta 'res/', por isso usamos apenas "game_data.bin"
   res_content = (
       '// Gerado automaticamente por prepare_rom.py\nBIN sms_rom_data'
-      f' "{CLEAN_ROM_PATH.as_posix()}" 32768\n'
+      ' "game_data.bin" 32768\n'
   )
   RES_FILE_PATH.write_text(res_content, encoding="utf-8")
   print(f"ROM '{target_rom.name}' ({len(data)} bytes) preparada com sucesso!")
