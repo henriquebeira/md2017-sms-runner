@@ -18,14 +18,6 @@ jobs:
       - name: Baixar repositório
         uses: actions/checkout@v4
 
-      - name: Garantir núcleo Z80 em C na pasta src
-        run: |
-          if [ ! -f "src/z80.c" ]; then
-            git clone --depth 1 https://github.com /tmp/z80_core
-            cp /tmp/z80_core/z80.h src/z80.h
-            cp /tmp/z80_core/z80.c src/z80.c
-          fi
-
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
