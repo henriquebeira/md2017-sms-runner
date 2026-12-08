@@ -12,6 +12,9 @@ u8 sms_vdp_regs[16];
 u8 sms_banks[3] = {0, 1, 2};
 u8 tile_dirty[512];
 
+// Buffer de cache em RAM para envio ultra-rápido por DMA ao VDP do Mega Drive
+u32 md_tile_cache[512][8];
+
 u16 vdp_addr = 0;
 u8 vdp_code = 0;
 u8 vdp_latch = 0;
@@ -19,7 +22,9 @@ u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u8 screen_dirty = 0;
-u8 v_counter = 0;
+u8 tiles_need_dma = 0;
+unsigned long frame_start_cyc = 0;
+u32 frame_cycles_target = 45000;
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
 
@@ -31,20 +36,20 @@ u16 convert_sms_color_to_md(u8 sms_color) {
 }
 
 void decode_sms_tile_to_md(const u8* sms_tile, u32* md_tile) {
-    u16 y, x;
+    u16 y;
     for (y = 0; y < 8; y++) {
         u8 bp0 = sms_tile[y * 4 + 0];
         u8 bp1 = sms_tile[y * 4 + 1];
         u8 bp2 = sms_tile[y * 4 + 2];
         u8 bp3 = sms_tile[y * 4 + 3];
         u32 row = 0;
-        for (x = 0; x < 8; x++) {
-            u8 bit = 7 - x;
+        u8 bit;
+        for (bit = 0; bit < 8; bit++) {
             u8 color = ((bp0 >> bit) & 1)
                      | (((bp1 >> bit) & 1) << 1)
                      | (((bp2 >> bit) & 1) << 2)
                      | (((bp3 >> bit) & 1) << 3);
-            row |= ((u32)color << ((7 - x) * 4));
+            row |= ((u32)color << (bit * 4));
         }
         md_tile[y] = row;
     }
@@ -76,11 +81,16 @@ static void wb(void* userdata, uint16_t addr, uint8_t val) {
 }
 
 static uint8_t port_in(z80* const z, uint8_t port) {
-    (void)z;
     if ((port & 0xC0) == 0x40) {
-        if (port & 1) return 0x00;
-        v_counter = (v_counter + 17) & 0xFF;
-        return v_counter;
+        if (port & 1) {
+            // H-Counter pseudo-aleatório (usado como seed de RNG pelo Alex Kidd)
+            return (uint8_t)(z->cyc >> 2);
+        }
+        // V-Counter sincronizado com a posição real dentro do frame (0..261 -> 0..255)
+        u32 elapsed = (u32)(z->cyc - frame_start_cyc);
+        u16 line = (u16)((elapsed * 262) / frame_cycles_target);
+        if (line > 218) line -= 6; // Pulo oficial do V-Counter NTSC do Master System
+        return (uint8_t)(line & 0xFF);
     } else if ((port & 0xC0) == 0x80) {
         if (port & 1) {
             u8 st = vdp_status;
@@ -102,8 +112,8 @@ static uint8_t port_in(z80* const z, uint8_t port) {
             if (joy & BUTTON_DOWN)  p &= ~(1 << 1);
             if (joy & BUTTON_LEFT)  p &= ~(1 << 2);
             if (joy & BUTTON_RIGHT) p &= ~(1 << 3);
-            if (joy & BUTTON_B)     p &= ~(1 << 4); // Botão 1 SMS (Soco / Iniciar)
-            if (joy & BUTTON_C)     p &= ~(1 << 5); // Botão 2 SMS (Pulo / Iniciar)
+            if (joy & BUTTON_B)     p &= ~(1 << 4);
+            if (joy & BUTTON_C)     p &= ~(1 << 5);
             return p;
         }
         return 0xFF;
@@ -129,6 +139,7 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
                     sms_vram[a] = val;
                     if (a < 0x3800) {
                         tile_dirty[a >> 5] = 1;
+                        tiles_need_dma = 1;
                     } else if (a < 0x3F00) {
                         screen_dirty = 1;
                     }
@@ -169,7 +180,7 @@ void render_sms_sprites() {
 
     for (i = 0; i < 64; i++) {
         u8 sy = sms_vram[(sat_base + i) & 0x3FFF];
-        if (sy == 0xD0) break; // Fim da lista de sprites no Master System
+        if (sy == 0xD0) break;
 
         u8 sx = sms_vram[(sat_base + 0x80 + i * 2) & 0x3FFF];
         u8 tile = sms_vram[(sat_base + 0x80 + i * 2 + 1) & 0x3FFF];
@@ -178,7 +189,6 @@ void render_sms_sprites() {
         u16 final_tile = pat_base + tile;
 
         if (final_tile < 512 && sy < 224) {
-            // Centraliza os 256x192 do SMS dentro da tela 320x224 do Mega Drive (+32 em X, +16 em Y)
             s16 pos_x = (s16)sx + 32;
             s16 pos_y = (s16)sy + 1 + 16;
 
@@ -189,7 +199,6 @@ void render_sms_sprites() {
         }
     }
 
-    // Encerra a lista encadeada de sprites do Mega Drive
     if (md_spr_idx > 0) {
         VDP_setSpriteLink(md_spr_idx - 1, 0);
     } else {
@@ -200,21 +209,20 @@ void render_sms_sprites() {
 }
 
 void render_sms_frame() {
-    static u32 md_tile[8];
     u16 i, tx, ty;
-    u16 updated = 0;
 
-    // Atualiza até 112 tiles modificados por frame
-    for (i = 0; i < 512 && updated < 112; i++) {
-        if (tile_dirty[i]) {
-            decode_sms_tile_to_md(&sms_vram[i * 32], md_tile);
-            VDP_loadTileData(md_tile, TILE_USER_INDEX + i, 1, CPU);
-            tile_dirty[i] = 0;
-            updated++;
+    // Decodifica todos os tiles modificados no cache e envia em 1 único bloco DMA
+    if (tiles_need_dma) {
+        for (i = 0; i < 512; i++) {
+            if (tile_dirty[i]) {
+                decode_sms_tile_to_md(&sms_vram[i * 32], md_tile_cache[i]);
+                tile_dirty[i] = 0;
+            }
         }
+        VDP_loadTileData((const u32*)md_tile_cache, TILE_USER_INDEX, 512, DMA);
+        tiles_need_dma = 0;
     }
 
-    // Atualiza o mapa de fundo (32x28 tiles)
     if (screen_dirty) {
         u16 name_base = ((sms_vdp_regs[2] >> 1) & 0x07) << 11;
         if (name_base == 0) name_base = 0x3800;
@@ -239,11 +247,8 @@ void render_sms_frame() {
         screen_dirty = 0;
     }
 
-    // Aplica Scroll Horizontal (Reg 8) e Vertical (Reg 9) do Master System
     VDP_setHorizontalScroll(BG_A, (s16)sms_vdp_regs[8]);
     VDP_setVerticalScroll(BG_A, (s16)sms_vdp_regs[9]);
-
-    // Renderiza todos os sprites (Alex Kidd, inimigos, itens)
     render_sms_sprites();
 }
 
@@ -262,13 +267,13 @@ int main() {
     while (1) {
         u16 joy = JOY_readJoypad(JOY_1);
 
-        // Start dispara Pause (NMI do Master System)
         if ((joy & BUTTON_START) && !(prev_joy & BUTTON_START)) {
             z80_gen_nmi(&cpu);
         }
         prev_joy = joy;
 
-        z80_step_n(&cpu, 25000);
+        frame_start_cyc = cpu.cyc;
+        z80_step_n(&cpu, frame_cycles_target);
 
         vdp_status |= 0x80;
         if (sms_vdp_regs[1] & 0x20) {
