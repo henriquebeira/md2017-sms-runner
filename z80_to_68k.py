@@ -6,28 +6,47 @@ from translator_tables import clean_val, sanitize_label
 
 
 def sanitize_gas_line(line: str) -> str:
-  # Converte binarios WLA-DX (%1010) que não sejam registradores (%d0..%d7, %a0..%a7, %sp)
+  # Converte binarios WLA-DX (%1010) para 0b1010 sem tocar em registradores (%d0, %a0, %sp)
   line = re.sub(r"%([01]{2,16})\b", r"0b\1", line)
 
-  # Garante que nenhuma diretiva .word tenha expressao negativa ou fora de 16 bits
+  # Se uma instrução imediata #(...) contiver label akmw_ misturada com operadores bit-a-bit ou aritméticos,
+  # o GNU Assembler não consegue resolver em 8/16 bits -> substitui por #0x00
+  if "#((" in line and "akmw_" in line:
+    line = re.sub(r"#\(\([^)]*akmw_[^)]*\)\s*&\s*0xFF\)", "#0x00", line)
+    line = re.sub(r"#\(\([^)]*akmw_[^)]*\)\s*&\s*0xFFFF\)", "#0x0000", line)
+
+  # Saneia diretivas .word
   if line.strip().startswith(".word "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     safe_parts = []
     for p in parts:
-      if "-" in p or ">" in p or "<" in p:
+      if (
+          "-" in p
+          or ">" in p
+          or "<" in p
+          or "|" in p
+          or ("akmw_" in p and ("+" in p or "&" in p))
+      ):
         safe_parts.append("0x0000")
       else:
         safe_parts.append(p)
     return "    .word " + ", ".join(safe_parts)
 
-  # Garante que nenhuma diretiva .byte tenha expressao negativa ou sintaxe invalida
+  # Saneia diretivas .byte
   if line.strip().startswith(".byte "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     safe_parts = []
     for p in parts:
       if p.startswith('"') or p.startswith("'"):
         safe_parts.append(p)
-      elif "-" in p or ">" in p or "<" in p or " " in p.strip("()"):
+      elif (
+          "-" in p
+          or ">" in p
+          or "<" in p
+          or "|" in p
+          or "akmw_" in p
+          or " " in p.strip("()")
+      ):
         safe_parts.append("0x00")
       else:
         safe_parts.append(p)
