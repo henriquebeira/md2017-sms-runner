@@ -17,7 +17,10 @@ def translate_instruction(line: str, labels: set) -> list[str]:
     items = []
     for x in m_dw.group(2).split(","):
       cx = clean_val(x)
-      items.append(sanitize_label(cx) if cx in labels else cx)
+      if cx in labels:
+        items.append(f"({sanitize_label(cx)} & 0xFFFF)")
+      else:
+        items.append(f"({cx} & 0xFFFF)")
     return [f"    .word {', '.join(items)}"]
 
   m_ds = re.match(r"^\.?(ds|dsb)\s+([^,]+)(?:,\s*(.+))?$", code, re.I)
@@ -113,7 +116,11 @@ def translate_instruction(line: str, labels: set) -> list[str]:
             f" move.w %d6, {r_dst}"
         )
       elif r_dst != "%sp":
-        val_ref = sanitize_label(raw_src) if raw_src in labels else f"#{raw_src}"
+        val_ref = (
+            f"#({sanitize_label(raw_src)} & 0xFFFF)"
+            if raw_src in labels
+            else f"#({raw_src} & 0xFFFF)"
+        )
         out.append(f"    move.w {val_ref}, {r_dst}")
     elif dst in REG8_STORE:
       if src in REG8_LOAD:
@@ -125,7 +132,11 @@ def translate_instruction(line: str, labels: set) -> list[str]:
             + REG8_STORE[dst]
         )
       else:
-        val_ref = sanitize_label(raw_src) if raw_src in labels else f"#{raw_src}"
+        val_ref = (
+            f"#({sanitize_label(raw_src)} & 0xFF)"
+            if raw_src in labels
+            else f"#({raw_src} & 0xFF)"
+        )
         out.append(f"    move.b {val_ref}, %d6\n    " + REG8_STORE[dst])
     elif dst.startswith("(") and dst.endswith(")"):
       addr = clean_val(dst[1:-1])
@@ -177,7 +188,7 @@ def translate_instruction(line: str, labels: set) -> list[str]:
       if src in REG8_LOAD:
         out.append("    " + REG8_LOAD[src] + f"\n    {reg_ops[op]} %d6, %d0")
       else:
-        out.append(f"    {imm_ops[op]} #{imm}, %d0")
+        out.append(f"    {imm_ops[op]} #({imm} & 0xFF), %d0")
   elif op == "ldir":
     out.append("    jsr bridge_z80_ldir")
   elif op == "otir":
