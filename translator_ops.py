@@ -66,8 +66,12 @@ def translate_instruction(line: str, labels: set) -> list[str]:
     if len(args) == 1:
       if args[0].lower() == "(hl)":
         out.extend([
-            "    cmpi.l #0x10000, %d3",
+            "    btst #0, %d3",
+            "    bne.s 1f",
+            "    cmpi.l #0x000200, %d3",
             "    bcs.s 1f",
+            "    cmpi.l #0x080000, %d3",
+            "    bcc.s 1f",
             "    move.l %d3, %a1",
             "    jmp (%a1)",
             "1:  rts",
