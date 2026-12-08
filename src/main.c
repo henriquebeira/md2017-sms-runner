@@ -2,8 +2,8 @@
 
 #define MD_PSG_PORT (*(volatile u8*)0xC00011)
 
-// Memória virtual de 64KB usada diretamente pelo registrador %a0 do código 68k traduzido
-u8 sms_mem[0x10000];
+// 16KB de RAM virtual (0xC000-0xFFFF) para caber com folga nos 64KB de RAM física do Mega Drive
+u8 sms_mem[0x4000];
 u8 sms_iff1 = 0;
 
 // Estado do VDP Master System
@@ -22,7 +22,6 @@ u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u8 tiles_need_dma = 0;
 
-// Funções exportadas do arquivo Assembly traduzido (src/akmw_68k.s)
 extern void akmw_init_native();
 extern void akmw_frame_native();
 
@@ -134,7 +133,7 @@ __attribute__((used)) u8 bridge_port_in(u8 port) {
     return 0xFF;
 }
 
-// Wrappers Assembly -> C chamados pelo código 68k traduzido
+// Wrappers Assembly -> C mapeados dentro da janela de 16KB (0x3FFF)
 asm(
     ".global bridge_port_out_asm\n"
     "bridge_port_out_asm:\n"
@@ -151,35 +150,35 @@ asm(
     "    rts\n"
     ".global bridge_mem_read8_d7\n"
     "bridge_mem_read8_d7:\n"
-    "    andi.l #0xFFFF, %d7\n"
+    "    andi.l #0x3FFF, %d7\n"
     "    move.b (%a0,%d7.l), %d6\n"
     "    rts\n"
     ".global bridge_mem_read16_d7\n"
     "bridge_mem_read16_d7:\n"
-    "    andi.l #0xFFFF, %d7\n"
+    "    andi.l #0x3FFE, %d7\n"
     "    move.b 1(%a0,%d7.l), %d6\n"
     "    lsl.w #8, %d6\n"
     "    move.b (%a0,%d7.l), %d6\n"
     "    rts\n"
     ".global bridge_mem_write_d7_d6\n"
     "bridge_mem_write_d7_d6:\n"
-    "    andi.l #0xFFFF, %d7\n"
+    "    andi.l #0x3FFF, %d7\n"
     "    move.b %d6, (%a0,%d7.l)\n"
     "    rts\n"
     ".global bridge_mem_write16_d7_d6\n"
     "bridge_mem_write16_d7_d6:\n"
-    "    andi.l #0xFFFF, %d7\n"
+    "    andi.l #0x3FFE, %d7\n"
     "    move.b %d6, (%a0,%d7.l)\n"
     "    lsr.w #8, %d6\n"
     "    move.b %d6, 1(%a0,%d7.l)\n"
     "    rts\n"
     ".global bridge_z80_ldir\n"
     "bridge_z80_ldir:\n"
-    "    andi.l #0xFFFF, %d1\n"
+    "    andi.l #0x3FFF, %d1\n"
     "    beq.s 2f\n"
-    "    andi.l #0xFFFF, %d2\n"
-    "    andi.l #0xFFFF, %d3\n"
-    "1:  move.b (%a0,%d3.l), (%a0,%d2.l)\n"
+    "1:  andi.l #0x3FFF, %d2\n"
+    "    andi.l #0x3FFF, %d3\n"
+    "    move.b (%a0,%d3.l), (%a0,%d2.l)\n"
     "    addq.w #1, %d3\n"
     "    addq.w #1, %d2\n"
     "    subq.w #1, %d1\n"
@@ -187,12 +186,12 @@ asm(
     "2:  rts\n"
     ".global bridge_z80_otir\n"
     "bridge_z80_otir:\n"
-    "    andi.l #0xFFFF, %d3\n"
     "    move.w %d1, %d6\n"
     "    lsr.w #8, %d6\n"
     "    andi.w #0xFF, %d6\n"
     "    beq.s 2f\n"
-    "1:  move.b (%a0,%d3.l), %d0\n"
+    "1:  andi.l #0x3FFF, %d3\n"
+    "    move.b (%a0,%d3.l), %d0\n"
     "    move.b %d1, %d7\n"
     "    movem.l %d1/%d3/%d6, -(%sp)\n"
     "    jsr bridge_port_out_asm\n"
