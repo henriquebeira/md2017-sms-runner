@@ -220,9 +220,7 @@ int main() {
         }
         prev_joy = joy;
 
-        // Turbo automático durante o boot (enquanto vram_writes == 0) para pular o delay inicial
-        u32 cycles_this_frame = (vram_writes == 0) ? 150000 : 35000;
-        z80_step_n(&cpu, cycles_this_frame);
+        z80_step_n(&cpu, 25000);
 
         vdp_status |= 0x80;
         if (sms_vdp_regs[1] & 0x20) {
