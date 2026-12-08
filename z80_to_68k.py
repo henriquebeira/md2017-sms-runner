@@ -84,6 +84,15 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
 
+  # Imprime akmw.asm se encontrado para diagnosticar o loop principal
+  for f in asm_files:
+    if f.name.lower() == "akmw.asm":
+      print(f"=== {f} ===")
+      for l in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = l.split(";")[0].strip()
+        if s and not s.startswith(".include"):
+          print("  ", s)
+
   labels = set()
   defines = {}
   raw_lines = []
@@ -127,6 +136,11 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       else:
         raw_lines.append(clean)
 
+  state_labels = [
+      l for l in emitted_list if any(k in l.lower() for k in ("state", "title", "gameplay", "main"))
+  ]
+  print("Labels de estado encontradas:", state_labels[:25])
+
   boot_target = (
       "akmw_initGameplayState"
       if "akmw_initGameplayState" in emitted_labels
@@ -137,7 +151,12 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       if "akmw_handleInterruptEntrypoint" in emitted_labels
       else "akmw_vblank_fallback"
   )
-  print(f"Boot final: {boot_target} | VBlank final: {vblank_target}")
+  logic_target = (
+      "akmw_updateGameplayState"
+      if "akmw_updateGameplayState" in emitted_labels
+      else "akmw_vblank_fallback"
+  )
+  print(f"Boot: {boot_target} | Logic: {logic_target} | VBlank: {vblank_target}")
 
   output_asm = [
       "/* GERADO AUTOMATICAMENTE POR z80_to_68k.py A PARTIR DE AKMW */",
@@ -166,6 +185,9 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "",
       "akmw_frame_native:",
       "    movem.l %d2-%d7/%a2-%a6, -(%sp)",
+      "    lea sms_mem, %a0",
+      "    lea z80_stack_top, %a4",
+      f"    jsr {logic_target}",
       "    lea sms_mem, %a0",
       "    lea z80_stack_top, %a4",
       f"    jsr {vblank_target}",
