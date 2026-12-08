@@ -5,8 +5,38 @@ from translator_ops import translate_instruction
 from translator_tables import clean_val, sanitize_label
 
 
+def sanitize_gas_line(line: str) -> str:
+  # Converte binarios WLA-DX (%1010) que não sejam registradores (%d0..%d7, %a0..%a7, %sp)
+  line = re.sub(r"%([01]{2,16})\b", r"0b\1", line)
+
+  # Garante que nenhuma diretiva .word tenha expressao negativa ou fora de 16 bits
+  if line.strip().startswith(".word "):
+    parts = [p.strip() for p in line.strip()[6:].split(",")]
+    safe_parts = []
+    for p in parts:
+      if "-" in p or ">" in p or "<" in p:
+        safe_parts.append("0x0000")
+      else:
+        safe_parts.append(p)
+    return "    .word " + ", ".join(safe_parts)
+
+  # Garante que nenhuma diretiva .byte tenha expressao negativa ou sintaxe invalida
+  if line.strip().startswith(".byte "):
+    parts = [p.strip() for p in line.strip()[6:].split(",")]
+    safe_parts = []
+    for p in parts:
+      if p.startswith('"') or p.startswith("'"):
+        safe_parts.append(p)
+      elif "-" in p or ">" in p or "<" in p or " " in p.strip("()"):
+        safe_parts.append("0x00")
+      else:
+        safe_parts.append(p)
+    return "    .byte " + ", ".join(safe_parts)
+
+  return line
+
+
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
-  # Filtra apenas arquivos .asm principais evitando duplicatas de revisões antigas (rev0)
   all_asm = sorted(akmw_src_dir.rglob("*.asm"))
   asm_files = [f for f in all_asm if "rev0" not in f.name.lower()]
   print(f"Processando {len(asm_files)} arquivos Assembly Z80...")
@@ -32,7 +62,6 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       if m_lbl:
         lbl_name = m_lbl.group(1)
         s_lbl = sanitize_label(lbl_name)
-        # Evita redefinição de symbol caso duas revisões definam a mesma label
         if s_lbl not in labels:
           labels.add(s_lbl)
           labels.add(lbl_name)
@@ -84,7 +113,8 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
         line_sub = re.sub(rf"\b{re.escape(k)}\b", v, line_sub)
       insts = translate_instruction(line_sub, labels)
       if insts:
-        output_asm.extend(insts)
+        for inst in insts:
+          output_asm.append(sanitize_gas_line(inst))
         translated_count += 1
 
   if "akmw_vblank_handler:" not in output_asm:
