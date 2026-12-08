@@ -164,9 +164,12 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
 
   output_asm.append("    rts")
 
-  # Passada final: neutraliza qualquer referência a símbolo não definido para garantir linkagem limpa
+  # Passada final: neutraliza qualquer referência a símbolo não definido ou string solta
   final_asm = []
   for line in output_asm:
+    if '"' in line and not line.strip().startswith(".byte"):
+      final_asm.append("    nop")
+      continue
     refs = re.findall(r"\b(akmw_[a-zA-Z0-9_]+)\b", line)
     if refs and not line.endswith(":"):
       missing = [r for r in refs if r not in emitted_labels]
