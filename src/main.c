@@ -253,7 +253,6 @@ void render_sms_frame() {
 
 int main() {
     u16 prev_joy = 0;
-    u8 line_counter = 0xFF;
 
     VDP_setScreenWidth320();
     JOY_init();
@@ -266,37 +265,23 @@ int main() {
 
     while (1) {
         u16 joy = JOY_readJoypad(JOY_1);
-        u16 slice;
 
         if ((joy & BUTTON_START) && !(prev_joy & BUTTON_START)) {
             z80_gen_nmi(&cpu);
         }
         prev_joy = joy;
 
-        // Simula as linhas visiveis (192 linhas divididas em 12 fatias de 16 linhas)
-        // para disparar interrupcoes de linha (Reg 10 / IE1) usadas no pergaminho do mapa
-        for (slice = 0; slice < 12; slice++) {
-            current_scanline = (u8)(slice * 16);
-            z80_step_n(&cpu, 3000);
+        // Executa a janela ativa sem quebrar o latch de 2 bytes da porta 0xBF
+        current_scanline = 100;
+        z80_step_n(&cpu, 32000);
 
-            if (line_counter < 16) {
-                line_counter = sms_vdp_regs[10];
-                if (sms_vdp_regs[0] & 0x10) {
-                    z80_gen_int(&cpu, 0xFF);
-                }
-            } else {
-                line_counter -= 16;
-            }
-        }
-
-        // Periodo de VBlank (linhas 192..261)
+        // Dispara apenas a interrupção VBlank oficial
         current_scanline = 192;
-        line_counter = sms_vdp_regs[10];
         vdp_status |= 0x80;
         if (sms_vdp_regs[1] & 0x20) {
             z80_gen_int(&cpu, 0xFF);
         }
-        z80_step_n(&cpu, 9000);
+        z80_step_n(&cpu, 6000);
 
         render_sms_frame();
         SYS_doVBlankProcess();
