@@ -66,13 +66,14 @@ def sanitize_gas_line(line: str) -> str:
 
 
 def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
-  # Prioriza main.asm / akmw.asm primeiro para o entry point 0x0000 ficar no topo
   all_files = sorted(
       list(akmw_src_dir.rglob("*.asm")) + list(akmw_src_dir.rglob("*.inc"))
   )
   filtered = [f for f in all_files if "rev0" not in f.name.lower()]
   main_candidates = [
-      f for f in filtered if f.name.lower() in ("main.asm", "akmw.asm", "header.asm", "boot.asm")
+      f
+      for f in filtered
+      if f.name.lower() in ("main.asm", "akmw.asm", "header.asm", "boot.asm")
   ]
   others = [f for f in filtered if f not in main_candidates]
   return main_candidates + others
@@ -85,6 +86,12 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   labels = set()
   defines = {}
   raw_lines = []
+  emitted_labels = {
+      "akmw_init_native",
+      "akmw_frame_native",
+      "akmw_entry_point",
+      "akmw_vblank_fallback",
+  }
 
   for fpath in asm_files:
     for line in fpath.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -106,9 +113,10 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       if m_lbl:
         lbl_name = m_lbl.group(1)
         s_lbl = sanitize_label(lbl_name)
-        if s_lbl not in labels:
+        if s_lbl not in emitted_labels:
           labels.add(s_lbl)
           labels.add(lbl_name)
+          emitted_labels.add(s_lbl)
           raw_lines.append(f"__LABEL__:{s_lbl}")
         rest = m_lbl.group(2).strip()
         if rest:
@@ -116,16 +124,24 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       else:
         raw_lines.append(clean)
 
-  # Identifica os nomes exatos das rotinas de boot e VBlank no disassembly
   boot_target = next(
-      (l for l in labels if l in ("akmw_reset", "akmw_init", "akmw_start", "akmw_main", "akmw_boot")),
+      (
+          l
+          for l in emitted_labels
+          if l in ("akmw_reset", "akmw_init", "akmw_start", "akmw_main", "akmw_boot")
+      ),
       "akmw_entry_point",
   )
   vblank_target = next(
-      (l for l in labels if "vblank" in l.lower() or "int" in l.lower() or l == "akmw_irq"),
+      (
+          l
+          for l in emitted_labels
+          if l in ("akmw_vblank", "akmw_irq", "akmw_interrupt", "akmw_vblankHandler")
+          or "vblank" in l.lower()
+      ),
       "akmw_vblank_fallback",
   )
-  print(f"Entry point detectado: {boot_target} | VBlank detectado: {vblank_target}")
+  print(f"Entry point: {boot_target} | VBlank: {vblank_target}")
 
   output_asm = [
       "/* GERADO AUTOMATICAMENTE POR z80_to_68k.py A PARTIR DE AKMW */",
@@ -156,18 +172,10 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "akmw_entry_point:",
   ]
 
-  emitted_labels = {
-      "akmw_init_native",
-      "akmw_frame_native",
-      "akmw_entry_point",
-      "akmw_vblank_fallback",
-  }
-
   translated_count = 0
   for item in raw_lines:
     if item.startswith("__LABEL__:"):
       lbl = item.split(":", 1)[1]
-      emitted_labels.add(lbl)
       output_asm.append(".align 2")
       output_asm.append(f"{lbl}:")
     else:
