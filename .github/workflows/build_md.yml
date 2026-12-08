@@ -1,42 +1,46 @@
-name: Build ROM Mega Drive 2017
+name: Build Native 68k ROM (AKMW -> Mega Drive 2017)
 
 on:
   push:
     branches: [ main ]
     paths:
-      - 'roms/*.sms'
       - 'src/**'
-      - 'prepare_rom.py'
+      - 'z80_to_68k.py'
       - '.github/workflows/build_md.yml'
   workflow_dispatch:
 
 jobs:
-  build:
+  build-native-68k:
     runs-on: ubuntu-latest
 
     steps:
       - name: Baixar repositório
         uses: actions/checkout@v4
 
-      - name: Configurar Python
+      - name: Clonar disassembly oficial AKMW
+        run: |
+          rm -rf /tmp/akmw
+          git clone --depth 1 https://github.com /tmp/akmw
+
+      - name: Configurar Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Preparar ROM SMS com Python
-        run: python prepare_rom.py
+      - name: Traduzir Z80 (AKMW) para Assembly Motorola 68000
+        run: python z80_to_68k.py /tmp/akmw/src src/akmw_68k.s
 
-      - name: Compilar ROM de Mega Drive via Docker SGDK
+      - name: Compilar ROM Nativa de Mega Drive via Docker SGDK
         run: |
           docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src ghcr.io/stephane-d/sgdk:latest
 
-      - name: Renomear e validar ROM final (8 caracteres)
+      - name: Preparar ROM final (8 caracteres)
         run: |
           mkdir -p dist
           cp out/rom.bin dist/ALEXKIDD.bin
 
-      - name: Disponibilizar ROM para download
+      - name: Publicar ROM Nativa 68k
         uses: actions/upload-artifact@v4
         with:
-          name: ROM-MegaDrive2017
+          name: AlexKidd-Nativo-68k-MD2017
           path: dist/ALEXKIDD.bin
