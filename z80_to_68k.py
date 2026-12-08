@@ -66,8 +66,12 @@ def sanitize_gas_line(line: str) -> str:
 
 
 def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
+  # Verifica tanto akmw_repo/src quanto akmw_repo (raiz)
+  root_dir = akmw_src_dir.parent
   all_files = sorted(
-      list(akmw_src_dir.rglob("*.asm")) + list(akmw_src_dir.rglob("*.inc"))
+      list(akmw_src_dir.rglob("*.asm"))
+      + list(akmw_src_dir.rglob("*.inc"))
+      + list(root_dir.glob("*.asm"))
   )
   filtered = [f for f in all_files if "rev0" not in f.name.lower()]
   priority = ["akmw.asm", "sms.asm", "game.asm", "init.asm", "header.asm"]
@@ -81,12 +85,13 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
 
-  if asm_files and asm_files[0].name.lower() == "akmw.asm":
-    print("--- CONTEÚDO DE akmw.asm ---")
-    for l in asm_files[0].read_text(encoding="utf-8", errors="ignore").splitlines():
-      s = l.split(";")[0].strip()
-      if s:
-        print("  ", s)
+  for f in asm_files[:2]:
+    if f.name.lower() == "akmw.asm":
+      print("--- CONTEÚDO DE akmw.asm ---")
+      for l in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = l.split(";")[0].strip()
+        if s:
+          print("  ", s)
 
   labels = set()
   defines = {}
@@ -173,6 +178,7 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   ]
 
   translated_count = 0
+  in_code = False
   for item in raw_lines:
     if item.startswith("__LABEL__:"):
       lbl = item.split(":", 1)[1]
@@ -184,6 +190,14 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
         line_sub = re.sub(rf"\b{re.escape(k)}\b", v, line_sub)
       insts = translate_instruction(line_sub, labels)
       if insts:
+        first_s = insts[0].strip()
+        is_data = first_s.startswith((".byte", ".word", ".long", ".fill"))
+        if is_data and in_code:
+          # Impede que o 68000 execute bytes de tabelas/gráficos caso falte rts no Z80
+          output_asm.append("    rts")
+          in_code = False
+        elif not is_data:
+          in_code = True
         for inst in insts:
           output_asm.append(sanitize_gas_line(inst))
         translated_count += 1
