@@ -11,6 +11,7 @@ u8 sms_cram[32];
 u8 sms_vdp_regs[16];
 u8 sms_banks[3] = {0, 1, 2};
 u8 tile_dirty[512];
+u8 row_dirty[28];
 
 u32 md_tile_cache[512][8];
 
@@ -20,10 +21,9 @@ u8 vdp_latch = 0;
 u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
-u8 screen_dirty = 0;
 u8 tiles_need_dma = 0;
 unsigned long frame_start_cyc = 0;
-u32 frame_cycles_target = 28000;
+u32 frame_cycles_target = 22000;
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
 
@@ -136,7 +136,8 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
                         tile_dirty[a >> 5] = 1;
                         tiles_need_dma = 1;
                     } else if (a < 0x3F00) {
-                        screen_dirty = 1;
+                        u8 r = (a - 0x3800) >> 6;
+                        if (r < 28) row_dirty[r] = 1;
                     }
                 }
             }
@@ -155,7 +156,10 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
                 } else if (vdp_code == 2) {
                     u8 reg = val & 0x0F;
                     sms_vdp_regs[reg] = vdp_first_byte;
-                    if (reg == 2) screen_dirty = 1;
+                    if (reg == 2) {
+                        u8 r;
+                        for (r = 0; r < 28; r++) row_dirty[r] = 1;
+                    }
                 }
             }
         }
@@ -200,7 +204,7 @@ void render_sms_sprites() {
         VDP_setSpritePosition(0, -32, -32);
         VDP_setSpriteLink(0, 0);
     }
-    VDP_updateSprites(md_spr_idx > 0 ? md_spr_idx : 1, DMA);
+    VDP_updateSprites(md_spr_idx > 0 ? md_spr_idx : 1, CPU);
 }
 
 void render_sms_frame() {
@@ -217,16 +221,16 @@ void render_sms_frame() {
             }
         }
         if (first <= last) {
-            VDP_loadTileData((const u32*)md_tile_cache[first], TILE_USER_INDEX + first, (last - first) + 1, DMA);
+            VDP_loadTileData((const u32*)md_tile_cache[first], TILE_USER_INDEX + first, (last - first) + 1, CPU);
         }
         tiles_need_dma = 0;
     }
 
-    if (screen_dirty) {
-        u16 name_base = ((sms_vdp_regs[2] >> 1) & 0x07) << 11;
-        if (name_base == 0) name_base = 0x3800;
+    u16 name_base = ((sms_vdp_regs[2] >> 1) & 0x07) << 11;
+    if (name_base == 0) name_base = 0x3800;
 
-        for (ty = 0; ty < 28; ty++) {
+    for (ty = 0; ty < 28; ty++) {
+        if (row_dirty[ty]) {
             for (tx = 0; tx < 32; tx++) {
                 u16 entry_addr = (name_base + (ty * 64) + (tx * 2)) & 0x3FFF;
                 u16 entry = sms_vram[entry_addr] | (sms_vram[entry_addr + 1] << 8);
@@ -242,8 +246,8 @@ void render_sms_frame() {
                         tx + 4, ty + 2);
                 }
             }
+            row_dirty[ty] = 0;
         }
-        screen_dirty = 0;
     }
 
     VDP_setHorizontalScroll(BG_A, (s16)sms_vdp_regs[8]);
@@ -252,7 +256,6 @@ void render_sms_frame() {
 }
 
 int main() {
-    char dbg[32];
     u16 prev_joy = 0;
 
     VDP_setScreenWidth320();
@@ -281,12 +284,6 @@ int main() {
         }
 
         render_sms_frame();
-
-        // Telemetria discreta na última linha para diagnóstico de travamento
-        sprintf(dbg, "PC:%04X OP:%02X %02X %02X",
-                cpu.pc, rb(NULL, cpu.pc), rb(NULL, cpu.pc + 1), rb(NULL, cpu.pc + 2));
-        VDP_drawText(dbg, 1, 27);
-
         SYS_doVBlankProcess();
     }
 
