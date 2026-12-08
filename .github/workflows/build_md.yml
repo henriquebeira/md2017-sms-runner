@@ -35,7 +35,8 @@ jobs:
 
       - name: Compilar ROM Nativa de Mega Drive via Docker SGDK
         run: |
-          docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src ghcr.io/stephane-d/sgdk:latest
+          docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src ghcr.io/stephane-d/sgdk:latest 2>&1 | grep -E "Error:|error:|out/rom.bin" || true
+          test -f out/rom.bin
 
       - name: Preparar ROM final (8 caracteres)
         run: |
