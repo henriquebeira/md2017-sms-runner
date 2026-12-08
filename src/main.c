@@ -2,17 +2,16 @@
 
 #define MD_PSG_PORT (*(volatile u8*)0xC00011)
 
-// 16KB de RAM virtual (0xC000-0xFFFF) para caber com folga nos 64KB de RAM física do Mega Drive
-u8 sms_mem[0x4000];
+// 8KB de RAM física exata do Master System (libera 24KB para o VDP/DMA do SGDK)
+u8 sms_mem[0x2000];
 u8 sms_iff1 = 0;
 
-// Estado do VDP Master System
+// Estado do VDP Master System (16KB VRAM + tabelas leves)
 u8 sms_vram[0x4000];
 u8 sms_cram[32];
 u8 sms_vdp_regs[16];
 u8 tile_dirty[512];
 u8 row_dirty[28];
-u32 md_tile_cache[512][8];
 
 u16 vdp_addr = 0;
 u8 vdp_code = 0;
@@ -20,7 +19,7 @@ u8 vdp_latch = 0;
 u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
-u8 tiles_need_dma = 0;
+u8 tiles_need_update = 0;
 
 extern void akmw_init_native();
 extern void akmw_frame_native();
@@ -71,7 +70,7 @@ __attribute__((used)) void bridge_port_out(u8 port, u8 val) {
                     sms_vram[a] = val;
                     if (a < 0x3800) {
                         tile_dirty[a >> 5] = 1;
-                        tiles_need_dma = 1;
+                        tiles_need_update = 1;
                     } else if (a < 0x3F00) {
                         u8 r = (a - 0x3800) >> 6;
                         if (r < 28) row_dirty[r] = 1;
@@ -133,7 +132,7 @@ __attribute__((used)) u8 bridge_port_in(u8 port) {
     return 0xFF;
 }
 
-// Wrappers Assembly -> C mapeados dentro da janela de 16KB (0x3FFF)
+// Wrappers Assembly -> C mapeados nos 8KB de RAM (0x1FFF)
 asm(
     ".global bridge_port_out_asm\n"
     "bridge_port_out_asm:\n"
@@ -150,34 +149,34 @@ asm(
     "    rts\n"
     ".global bridge_mem_read8_d7\n"
     "bridge_mem_read8_d7:\n"
-    "    andi.l #0x3FFF, %d7\n"
+    "    andi.l #0x1FFF, %d7\n"
     "    move.b (%a0,%d7.l), %d6\n"
     "    rts\n"
     ".global bridge_mem_read16_d7\n"
     "bridge_mem_read16_d7:\n"
-    "    andi.l #0x3FFE, %d7\n"
+    "    andi.l #0x1FFE, %d7\n"
     "    move.b 1(%a0,%d7.l), %d6\n"
     "    lsl.w #8, %d6\n"
     "    move.b (%a0,%d7.l), %d6\n"
     "    rts\n"
     ".global bridge_mem_write_d7_d6\n"
     "bridge_mem_write_d7_d6:\n"
-    "    andi.l #0x3FFF, %d7\n"
+    "    andi.l #0x1FFF, %d7\n"
     "    move.b %d6, (%a0,%d7.l)\n"
     "    rts\n"
     ".global bridge_mem_write16_d7_d6\n"
     "bridge_mem_write16_d7_d6:\n"
-    "    andi.l #0x3FFE, %d7\n"
+    "    andi.l #0x1FFE, %d7\n"
     "    move.b %d6, (%a0,%d7.l)\n"
     "    lsr.w #8, %d6\n"
     "    move.b %d6, 1(%a0,%d7.l)\n"
     "    rts\n"
     ".global bridge_z80_ldir\n"
     "bridge_z80_ldir:\n"
-    "    andi.l #0x3FFF, %d1\n"
+    "    andi.l #0x1FFF, %d1\n"
     "    beq.s 2f\n"
-    "1:  andi.l #0x3FFF, %d2\n"
-    "    andi.l #0x3FFF, %d3\n"
+    "1:  andi.l #0x1FFF, %d2\n"
+    "    andi.l #0x1FFF, %d3\n"
     "    move.b (%a0,%d3.l), (%a0,%d2.l)\n"
     "    addq.w #1, %d3\n"
     "    addq.w #1, %d2\n"
@@ -190,7 +189,7 @@ asm(
     "    lsr.w #8, %d6\n"
     "    andi.w #0xFF, %d6\n"
     "    beq.s 2f\n"
-    "1:  andi.l #0x3FFF, %d3\n"
+    "1:  andi.l #0x1FFF, %d3\n"
     "    move.b (%a0,%d3.l), %d0\n"
     "    move.b %d1, %d7\n"
     "    movem.l %d1/%d3/%d6, -(%sp)\n"
@@ -204,22 +203,18 @@ asm(
 );
 
 void render_sms_frame() {
+    static u32 md_tile_buf[8];
     u16 i, tx, ty;
 
-    if (tiles_need_dma) {
-        u16 first = 512, last = 0;
+    if (tiles_need_update) {
         for (i = 0; i < 512; i++) {
             if (tile_dirty[i]) {
-                decode_sms_tile_to_md(&sms_vram[i * 32], md_tile_cache[i]);
+                decode_sms_tile_to_md(&sms_vram[i * 32], md_tile_buf);
+                VDP_loadTileData(md_tile_buf, TILE_USER_INDEX + i, 1, CPU);
                 tile_dirty[i] = 0;
-                if (i < first) first = i;
-                if (i > last) last = i;
             }
         }
-        if (first <= last) {
-            VDP_loadTileData((const u32*)md_tile_cache[first], TILE_USER_INDEX + first, (last - first) + 1, CPU);
-        }
-        tiles_need_dma = 0;
+        tiles_need_update = 0;
     }
 
     u16 name_base = ((sms_vdp_regs[2] >> 1) & 0x07) << 11;
