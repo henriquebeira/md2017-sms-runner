@@ -5,53 +5,44 @@ from translator_ops import translate_instruction
 from translator_tables import clean_val, sanitize_label
 
 
-def try_eval_const(expr: str) -> str:
-  c = clean_val(expr)
+def try_eval_const(expr: str) -> int | None:
+  c = clean_val(expr).strip()
   if re.fullmatch(r"[0-9a-fA-FxXbB\s\+\-\*\/\(\)\|\&\^\~\<\>]+", c):
     try:
       val = eval(c, {"__builtins__": None}, {})
       if isinstance(val, int):
-        return hex(val & 0xFFFF)
+        return val
     except Exception:
       pass
-  return c
+  return None
 
 
 def sanitize_gas_line(line: str) -> str:
   # Converte binarios WLA-DX (%1010) para 0b1010 sem tocar em registradores (%d0, %a0, %sp)
   line = re.sub(r"%([01]{2,16})\b", r"0b\1", line)
 
-  # Avalia ou limpa expressões imediatas #((...) & 0xFF) ou #((...) & 0xFFFF)
-  def repl_imm(m):
-    inner = m.group(1)
-    mask = m.group(2)
-    evaluated = try_eval_const(inner)
-    if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", evaluated):
-      v = int(evaluated, 0) & (0xFF if mask == "0xFF" else 0xFFFF)
-      return f"#{hex(v)}"
-    if re.fullmatch(r"akmw_[a-zA-Z0-9_]+", inner.strip()):
-      return f"#({inner.strip()} & {mask})"
-    return "#0x00" if mask == "0xFF" else "#0x0000"
+  # Saneia operandos imediatos (#expr, %reg)
+  m_imm = re.match(r"^(\s*[a-z]+\.[bwl]\s+)#([^,]+)(,\s*%.+)$", line)
+  if m_imm:
+    prefix, expr, suffix = m_imm.group(1), m_imm.group(2).strip(), m_imm.group(3)
+    if re.fullmatch(r"akmw_[a-zA-Z0-9_]+", expr):
+      return f"{prefix}#{expr}{suffix}"
+    val = try_eval_const(expr)
+    if val is not None:
+      if prefix.strip().endswith(".b"):
+        return f"{prefix}#{hex(val & 0xFF)}{suffix}"
+      elif prefix.strip().endswith(".w"):
+        return f"{prefix}#{hex(val & 0xFFFF)}{suffix}"
+      return f"{prefix}#{hex(val & 0xFFFFFFFF)}{suffix}"
+    return f"{prefix}#0x00{suffix}"
 
-  line = re.sub(
-      r"#\(\(([^)]+)\)\s*&\s*(0xFF|0xFFFF)\)", repl_imm, line
-  )
-
-  # Saneia diretivas .word para aceitar apenas números simples ou uma única label akmw_
+  # Saneia diretivas .word
   if line.strip().startswith(".word "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     safe_parts = []
     for p in parts:
-      inner = p.strip("()")
-      if inner.endswith("& 0xFFFF"):
-        inner = inner[:-8].strip("() ")
-      evaluated = try_eval_const(inner)
-      if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", evaluated):
-        safe_parts.append(hex(int(evaluated, 0) & 0xFFFF))
-      elif re.fullmatch(r"akmw_[a-zA-Z0-9_]+", inner):
-        safe_parts.append(f"({inner} & 0xFFFF)")
-      else:
-        safe_parts.append("0x0000")
+      val = try_eval_const(p)
+      safe_parts.append(hex(val & 0xFFFF) if val is not None else "0x0000")
     return "    .word " + ", ".join(safe_parts)
 
   # Saneia diretivas .byte
@@ -61,16 +52,20 @@ def sanitize_gas_line(line: str) -> str:
     for p in parts:
       if p.startswith('"') or p.startswith("'"):
         safe_parts.append(p)
-        continue
-      inner = p.strip("()")
-      if inner.endswith("& 0xFF"):
-        inner = inner[:-6].strip("() ")
-      evaluated = try_eval_const(inner)
-      if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", evaluated):
-        safe_parts.append(hex(int(evaluated, 0) & 0xFF))
       else:
-        safe_parts.append("0x00")
+        val = try_eval_const(p)
+        safe_parts.append(hex(val & 0xFF) if val is not None else "0x00")
     return "    .byte " + ", ".join(safe_parts)
+
+  # Saneia diretivas .fill
+  if line.strip().startswith(".fill "):
+    parts = [p.strip() for p in line.strip()[6:].split(",")]
+    if len(parts) == 3:
+      c_val = try_eval_const(parts[0])
+      f_val = try_eval_const(parts[2])
+      if c_val is not None and f_val is not None and c_val > 0:
+        return f"    .fill {c_val}, 1, {hex(f_val & 0xFF)}"
+    return "    nop"
 
   return line
 
@@ -95,7 +90,8 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
           re.I,
       )
       if m_equ:
-        defines[m_equ.group(1)] = try_eval_const(m_equ.group(2))
+        val = try_eval_const(m_equ.group(2))
+        defines[m_equ.group(1)] = hex(val) if val is not None else clean_val(m_equ.group(2))
         continue
       m_lbl = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*):(.*)$", clean)
       if m_lbl:
