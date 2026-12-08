@@ -3,6 +3,11 @@ name: Build ROM Mega Drive 2017
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'roms/*.sms'
+      - 'src/**'
+      - 'prepare_rom.py'
+      - '.github/workflows/build_md.yml'
   workflow_dispatch:
 
 jobs:
@@ -23,7 +28,7 @@ jobs:
 
       - name: Compilar ROM de Mega Drive via Docker SGDK
         run: |
-          docker run --rm -v "$PWD":/src ghcr.io/stephane-d/sgdk:latest
+          docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src ghcr.io/stephane-d/sgdk:latest
 
       - name: Renomear e validar ROM final (8 caracteres)
         run: |
