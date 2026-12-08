@@ -70,29 +70,32 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
       list(akmw_src_dir.rglob("*.asm")) + list(akmw_src_dir.rglob("*.inc"))
   )
   filtered = [f for f in all_files if "rev0" not in f.name.lower()]
-  main_candidates = [
-      f
-      for f in filtered
-      if f.name.lower() in ("main.asm", "akmw.asm", "header.asm", "boot.asm")
-  ]
+  priority = ["sms.asm", "game.asm", "init.asm", "header.asm"]
+  main_candidates = []
+  for p_name in priority:
+    main_candidates.extend([f for f in filtered if f.name.lower() == p_name])
   others = [f for f in filtered if f not in main_candidates]
   return main_candidates + others
 
 
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
-  print("Arquivos encontrados:", [f.name for f in asm_files])
 
-  # Mostra as primeiras 40 linhas não vazias do arquivo principal para confirmar os vetores
-  if asm_files:
-    sample = [
-        l.strip()
-        for l in asm_files[0].read_text(encoding="utf-8", errors="ignore").splitlines()
-        if l.strip() and not l.strip().startswith(";")
-    ][:35]
-    print("--- TOPO DO ARQUIVO PRINCIPAL ---")
-    for s in sample:
-      print("  ", s)
+  # Inspeciona sms.asm e game.asm para detectar exatamente o alvo de boot
+  detected_boot = None
+  for fpath in asm_files[:3]:
+    lines = [
+        l.split(";")[0].strip()
+        for l in fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if l.split(";")[0].strip()
+    ]
+    print(f"--- {fpath.name} (primeiras 20 linhas) ---")
+    for l in lines[:20]:
+      print("  ", l)
+      if not detected_boot and re.match(r"^(jp|call)\s+([a-zA-Z_][a-zA-Z0-9_]*)$", l, re.I):
+        target = re.match(r"^(jp|call)\s+([a-zA-Z_][a-zA-Z0-9_]*)$", l, re.I).group(2)
+        if "interrupt" not in target.lower():
+          detected_boot = sanitize_label(target)
 
   labels = set()
   defines = {}
@@ -137,25 +140,17 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       else:
         raw_lines.append(clean)
 
-  print("Primeiras 25 labels:", emitted_list[:25])
-
-  boot_target = next(
-      (
-          l
-          for l in emitted_list
-          if any(k in l.lower() for k in ("reset", "boot", "init", "start", "main"))
-      ),
-      emitted_list[0] if emitted_list else "akmw_entry_point",
+  boot_target = (
+      detected_boot
+      if (detected_boot and detected_boot in emitted_labels)
+      else (emitted_list[0] if emitted_list else "akmw_entry_point")
   )
-  vblank_target = next(
-      (
-          l
-          for l in emitted_list
-          if any(k in l.lower() for k in ("vblank", "irq", "interrupt", "frame"))
-      ),
-      "akmw_vblank_fallback",
+  vblank_target = (
+      "akmw_handleInterruptEntrypoint"
+      if "akmw_handleInterruptEntrypoint" in emitted_labels
+      else "akmw_vblank_fallback"
   )
-  print(f"Boot selecionado: {boot_target} | VBlank selecionado: {vblank_target}")
+  print(f"Boot final: {boot_target} | VBlank final: {vblank_target}")
 
   output_asm = [
       "/* GERADO AUTOMATICAMENTE POR z80_to_68k.py A PARTIR DE AKMW */",
