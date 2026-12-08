@@ -2,24 +2,13 @@ import re
 from translator_tables import REG16_MAP, REG8_LOAD, REG8_STORE, clean_val, sanitize_label
 
 
-def format_expr_16(expr: str, labels: set) -> str:
-  cx = clean_val(expr)
-  for token in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", cx):
-    if token in labels:
-      cx = re.sub(rf"\b{re.escape(token)}\b", sanitize_label(token), cx)
-  if "-" in cx:
-    return "0x0000"
-  return f"(({cx}) & 0xFFFF)"
-
-
-def format_expr_8(expr: str, labels: set) -> str:
-  cx = clean_val(expr)
-  for token in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", cx):
-    if token in labels:
-      cx = re.sub(rf"\b{re.escape(token)}\b", sanitize_label(token), cx)
-  if "-" in cx:
-    return "0x00"
-  return f"(({cx}) & 0xFF)"
+def is_single_label(expr: str, labels: set) -> str | None:
+  c = clean_val(expr).strip("() ")
+  if c in labels:
+    return sanitize_label(c)
+  if re.fullmatch(r"akmw_[a-zA-Z0-9_]+", c):
+    return c
+  return None
 
 
 def translate_instruction(line: str, labels: set) -> list[str]:
@@ -35,13 +24,19 @@ def translate_instruction(line: str, labels: set) -> list[str]:
       if cx.startswith('"') or cx.startswith("'"):
         items.append(cx)
       else:
-        items.append(format_expr_8(cx, labels))
+        items.append(cx)
     return [f"    .byte {', '.join(items)}"]
 
   m_dw = re.match(r"^\.?(dw|word)\s+(.+)$", code, re.I)
   if m_dw:
-    items = [format_expr_16(x, labels) for x in m_dw.group(2).split(",")]
-    return [f"    .word {', '.join(items)}"]
+    out_directives = []
+    for x in m_dw.group(2).split(","):
+      lbl = is_single_label(x, labels)
+      if lbl:
+        out_directives.append(f"    .long {lbl}")
+      else:
+        out_directives.append(f"    .word {clean_val(x)}")
+    return out_directives
 
   m_ds = re.match(r"^\.?(ds|dsb)\s+([^,]+)(?:,\s*(.+))?$", code, re.I)
   if m_ds:
@@ -78,35 +73,44 @@ def translate_instruction(line: str, labels: set) -> list[str]:
       out.append(f"    {branch}.s 1f\n    rts\n1:")
   elif op in ("jp", "jr"):
     if len(args) == 1:
-      if args[0].lower() == "(hl)":
-        out.append("    rts")
+      lbl = is_single_label(args[0], labels)
+      if lbl:
+        out.append(f"    jmp {lbl}")
       else:
-        out.append(f"    jmp {sanitize_label(args[0])}")
+        out.append("    rts")
     elif len(args) == 2:
       cc = args[0].lower()
-      branch = {
-          "z": "beq",
-          "nz": "bne",
-          "c": "bcs",
-          "nc": "bcc",
-          "m": "bmi",
-          "p": "bpl",
-      }.get(cc, "beq")
-      out.append(f"    {branch} {sanitize_label(args[1])}")
+      lbl = is_single_label(args[1], labels)
+      if lbl:
+        branch = {
+            "z": "beq",
+            "nz": "bne",
+            "c": "bcs",
+            "nc": "bcc",
+            "m": "bmi",
+            "p": "bpl",
+        }.get(cc, "beq")
+        out.append(f"    {branch} {lbl}")
   elif op == "call":
     if len(args) == 1:
-      out.append(f"    jsr {sanitize_label(args[0])}")
+      lbl = is_single_label(args[0], labels)
+      if lbl:
+        out.append(f"    jsr {lbl}")
     elif len(args) == 2:
       cc = args[0].lower()
-      branch = {"z": "bne", "nz": "beq", "c": "bcc", "nc": "bcs"}.get(
-          cc, "bne"
-      )
-      out.append(f"    {branch}.s 1f\n    jsr {sanitize_label(args[1])}\n1:")
+      lbl = is_single_label(args[1], labels)
+      if lbl:
+        branch = {"z": "bne", "nz": "beq", "c": "bcc", "nc": "bcs"}.get(
+            cc, "bne"
+        )
+        out.append(f"    {branch}.s 1f\n    jsr {lbl}\n1:")
   elif op == "djnz":
-    out.append(
-        "    sub.w #0x0100, %d1\n    move.w %d1, %d6\n    andi.w #0xFF00,"
-        f" %d6\n    bne {sanitize_label(args[0])}"
-    )
+    lbl = is_single_label(args[0], labels)
+    if lbl:
+      out.append(
+          "    sub.w #0x0100, %d1\n    move.w %d1, %d6\n    andi.w #0xFF00,"
+          f" %d6\n    bne {lbl}"
+      )
   elif op == "push":
     out.append(f"    move.w {REG16_MAP.get(args[0].lower(), '%d0')}, -(%sp)")
   elif op == "pop":
@@ -128,39 +132,45 @@ def translate_instruction(line: str, labels: set) -> list[str]:
     if dst in REG16_MAP:
       r_dst = REG16_MAP[dst]
       if src.startswith("(") and src.endswith(")"):
-        addr = clean_val(src[1:-1])
-        addr_ref = sanitize_label(addr) if addr in labels else addr
+        inner = src[1:-1]
+        lbl = is_single_label(inner, labels)
+        addr_ref = lbl if lbl else clean_val(inner)
         out.append(
             f"    move.l #{addr_ref}, %d7\n    jsr bridge_mem_read16_d7\n   "
             f" move.w %d6, {r_dst}"
         )
       elif r_dst != "%sp":
-        out.append(f"    move.w #{format_expr_16(args[1], labels)}, {r_dst}")
+        lbl = is_single_label(args[1], labels)
+        if lbl:
+          out.append(f"    move.l #{lbl}, %d6\n    move.w %d6, {r_dst}")
+        else:
+          out.append(f"    move.w #{clean_val(args[1])}, {r_dst}")
     elif dst in REG8_STORE:
       if src in REG8_LOAD:
         out.extend(["    " + REG8_LOAD[src], "    " + REG8_STORE[dst]])
       elif src.startswith("(") and src.endswith(")"):
-        addr = clean_val(src[1:-1])
+        inner = src[1:-1]
+        lbl = is_single_label(inner, labels)
+        addr_ref = lbl if lbl else clean_val(inner)
         out.append(
-            f"    move.l #{addr}, %d7\n    jsr bridge_mem_read8_d7\n    "
+            f"    move.l #{addr_ref}, %d7\n    jsr bridge_mem_read8_d7\n    "
             + REG8_STORE[dst]
         )
       else:
-        out.append(
-            f"    move.b #{format_expr_8(args[1], labels)}, %d6\n    "
-            + REG8_STORE[dst]
-        )
+        out.append(f"    move.b #{clean_val(args[1])}, %d6\n    " + REG8_STORE[dst])
     elif dst.startswith("(") and dst.endswith(")"):
-      addr = clean_val(dst[1:-1])
+      inner = dst[1:-1]
+      lbl = is_single_label(inner, labels)
+      addr_ref = lbl if lbl else clean_val(inner)
       if src in REG8_LOAD:
         out.extend([
             "    " + REG8_LOAD[src],
-            f"    move.l #{addr}, %d7\n    jsr bridge_mem_write_d7_d6",
+            f"    move.l #{addr_ref}, %d7\n    jsr bridge_mem_write_d7_d6",
         ])
       elif src in REG16_MAP:
         out.append(
-            f"    move.w {REG16_MAP[src]}, %d6\n    move.l #{addr}, %d7\n   "
-            " jsr bridge_mem_write16_d7_d6"
+            f"    move.w {REG16_MAP[src]}, %d6\n    move.l #{addr_ref}, %d7\n"
+            "    jsr bridge_mem_write16_d7_d6"
         )
   elif op in ("inc", "dec") and len(args) == 1:
     r = args[0].lower()
@@ -199,7 +209,7 @@ def translate_instruction(line: str, labels: set) -> list[str]:
       if src in REG8_LOAD:
         out.append("    " + REG8_LOAD[src] + f"\n    {reg_ops[op]} %d6, %d0")
       else:
-        out.append(f"    {imm_ops[op]} #{format_expr_8(args[-1], labels)}, %d0")
+        out.append(f"    {imm_ops[op]} #{clean_val(args[-1])}, %d0")
   elif op == "ldir":
     out.append("    jsr bridge_z80_ldir")
   elif op == "otir":
