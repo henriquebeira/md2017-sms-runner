@@ -4,7 +4,6 @@
 
 #define MD_PSG_PORT (*(volatile u8*)0xC00011)
 
-// Variáveis globais para não estourar a stack do Motorola 68000
 z80 cpu;
 u8 sms_ram[0x2000];
 u8 sms_vram[0x4000];
@@ -21,6 +20,7 @@ u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u16 vram_writes = 0;
 u16 psg_writes = 0;
+u8 v_counter = 0;
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
 
@@ -79,17 +79,17 @@ static void wb(void* userdata, uint16_t addr, uint8_t val) {
 static uint8_t port_in(z80* const z, uint8_t port) {
     (void)z;
     if ((port & 0xC0) == 0x40) {
-        // 0x7E = V Counter, 0x7F = H Counter
-        return (port & 1) ? 0x00 : 0xB0;
+        if (port & 1) return 0x00; // H Counter
+        // V Counter dinamico para destravar loops de sincronismo de linha
+        v_counter = (v_counter + 17) & 0xFF;
+        return v_counter;
     } else if ((port & 0xC0) == 0x80) {
         if (port & 1) {
-            // 0xBF = VDP Status
             u8 st = vdp_status;
             vdp_status &= 0x1F;
             vdp_latch = 0;
             return st;
         } else {
-            // 0xBE = VDP Data Read
             u8 ret = vdp_read_buffer;
             vdp_read_buffer = sms_vram[vdp_addr & 0x3FFF];
             vdp_addr = (vdp_addr + 1) & 0x3FFF;
@@ -98,7 +98,6 @@ static uint8_t port_in(z80* const z, uint8_t port) {
         }
     } else if ((port & 0xC0) == 0xC0) {
         if (!(port & 1)) {
-            // 0xDC = Joypad 1
             u16 joy = JOY_readJoypad(JOY_1);
             u8 p = 0xFF;
             if (joy & BUTTON_UP)    p &= ~(1 << 0);
@@ -109,7 +108,7 @@ static uint8_t port_in(z80* const z, uint8_t port) {
             if (joy & BUTTON_C)     p &= ~(1 << 5);
             return p;
         }
-        return 0xFF; // 0xDD
+        return 0xFF;
     }
     return 0xFF;
 }
@@ -117,12 +116,10 @@ static uint8_t port_in(z80* const z, uint8_t port) {
 static void port_out(z80* const z, uint8_t port, uint8_t val) {
     (void)z;
     if ((port & 0xC0) == 0x40) {
-        // 0x7E / 0x7F = PSG Som
         MD_PSG_PORT = val;
         psg_writes++;
     } else if ((port & 0xC0) == 0x80) {
         if (!(port & 1)) {
-            // 0xBE = VDP Data Write
             vdp_latch = 0;
             vdp_read_buffer = val;
             if (vdp_code == 3) {
@@ -139,7 +136,6 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
             }
             vdp_addr = (vdp_addr + 1) & 0x3FFF;
         } else {
-            // 0xBF = VDP Control / Register
             if (!vdp_latch) {
                 vdp_first_byte = val;
                 vdp_latch = 1;
@@ -164,7 +160,7 @@ void render_sms_frame() {
     u16 i, tx, ty;
     u16 updated = 0;
 
-    for (i = 0; i < 448 && updated < 48; i++) {
+    for (i = 0; i < 448 && updated < 64; i++) {
         if (tile_dirty[i]) {
             decode_sms_tile_to_md(&sms_vram[i * 32], md_tile);
             VDP_loadTileData(md_tile, TILE_USER_INDEX + i, 1, CPU);
@@ -201,7 +197,6 @@ int main() {
     VDP_setScreenWidth320();
     JOY_init();
 
-    // Cor inicial visível para confirmar que o loop principal está rodando
     PAL_setColor(0, RGB3_3_3_TO_VDPCOLOR(1, 1, 3));
     PAL_setColor(15, RGB3_3_3_TO_VDPCOLOR(7, 7, 7));
 
@@ -219,7 +214,6 @@ int main() {
         }
         prev_joy = joy;
 
-        // Executa 8000 ciclos por frame para manter 60 FPS fluidos no 68000
         z80_step_n(&cpu, 8000);
 
         vdp_status |= 0x80;
@@ -229,9 +223,11 @@ int main() {
 
         render_sms_frame();
 
-        // Linha de telemetria no topo para vermos o PC do Z80 ao vivo
-        sprintf(dbg, "PC:%04X VRAM:%04X PSG:%03X", cpu.pc, vram_writes, psg_writes);
-        VDP_drawText(dbg, 6, 0);
+        // Mostra PC, escritas na VRAM e os 3 bytes de opcode exatos onde o Z80 está
+        sprintf(dbg, "PC:%04X VR:%04X OP:%02X %02X %02X",
+                cpu.pc, vram_writes,
+                rb(NULL, cpu.pc), rb(NULL, cpu.pc + 1), rb(NULL, cpu.pc + 2));
+        VDP_drawText(dbg, 4, 0);
 
         SYS_doVBlankProcess();
     }
