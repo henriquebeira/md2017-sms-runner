@@ -19,7 +19,7 @@ u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u16 vram_writes = 0;
-u16 psg_writes = 0;
+u8 screen_dirty = 0;
 u8 v_counter = 0;
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
@@ -79,8 +79,7 @@ static void wb(void* userdata, uint16_t addr, uint8_t val) {
 static uint8_t port_in(z80* const z, uint8_t port) {
     (void)z;
     if ((port & 0xC0) == 0x40) {
-        if (port & 1) return 0x00; // H Counter
-        // V Counter dinamico para destravar loops de sincronismo de linha
+        if (port & 1) return 0x00;
         v_counter = (v_counter + 17) & 0xFF;
         return v_counter;
     } else if ((port & 0xC0) == 0x80) {
@@ -117,7 +116,6 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
     (void)z;
     if ((port & 0xC0) == 0x40) {
         MD_PSG_PORT = val;
-        psg_writes++;
     } else if ((port & 0xC0) == 0x80) {
         if (!(port & 1)) {
             vdp_latch = 0;
@@ -128,11 +126,15 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
                 PAL_setColor(c_idx, convert_sms_color_to_md(val));
             } else {
                 u16 a = vdp_addr & 0x3FFF;
-                sms_vram[a] = val;
-                vram_writes++;
-                if (a < 0x3800) {
-                    tile_dirty[a >> 5] = 1;
+                if (sms_vram[a] != val) {
+                    sms_vram[a] = val;
+                    if (a < 0x3800) {
+                        tile_dirty[a >> 5] = 1;
+                    } else {
+                        screen_dirty = 1;
+                    }
                 }
+                vram_writes++;
             }
             vdp_addr = (vdp_addr + 1) & 0x3FFF;
         } else {
@@ -149,6 +151,7 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
                 } else if (vdp_code == 2) {
                     u8 reg = val & 0x0F;
                     sms_vdp_regs[reg] = vdp_first_byte;
+                    if (reg == 2) screen_dirty = 1;
                 }
             }
         }
@@ -160,7 +163,7 @@ void render_sms_frame() {
     u16 i, tx, ty;
     u16 updated = 0;
 
-    for (i = 0; i < 448 && updated < 64; i++) {
+    for (i = 0; i < 448 && updated < 96; i++) {
         if (tile_dirty[i]) {
             decode_sms_tile_to_md(&sms_vram[i * 32], md_tile);
             VDP_loadTileData(md_tile, TILE_USER_INDEX + i, 1, CPU);
@@ -169,24 +172,27 @@ void render_sms_frame() {
         }
     }
 
-    u16 name_base = ((sms_vdp_regs[2] >> 1) & 0x07) << 11;
-    if (name_base == 0) name_base = 0x3800;
+    if (screen_dirty) {
+        u16 name_base = ((sms_vdp_regs[2] >> 1) & 0x07) << 11;
+        if (name_base == 0) name_base = 0x3800;
 
-    for (ty = 0; ty < 24; ty++) {
-        for (tx = 0; tx < 32; tx++) {
-            u16 entry_addr = (name_base + (ty * 64) + (tx * 2)) & 0x3FFF;
-            u16 entry = sms_vram[entry_addr] | (sms_vram[entry_addr + 1] << 8);
-            u16 tile_num = entry & 0x01FF;
-            u8 hflip = (entry >> 9) & 1;
-            u8 vflip = (entry >> 10) & 1;
-            u8 pal = (entry >> 11) & 1;
+        for (ty = 0; ty < 24; ty++) {
+            for (tx = 0; tx < 32; tx++) {
+                u16 entry_addr = (name_base + (ty * 64) + (tx * 2)) & 0x3FFF;
+                u16 entry = sms_vram[entry_addr] | (sms_vram[entry_addr + 1] << 8);
+                u16 tile_num = entry & 0x01FF;
+                u8 hflip = (entry >> 9) & 1;
+                u8 vflip = (entry >> 10) & 1;
+                u8 pal = (entry >> 11) & 1;
 
-            if (tile_num < 448) {
-                VDP_setTileMapXY(BG_A,
-                    TILE_ATTR_FULL(pal ? PAL1 : PAL0, 0, vflip, hflip, TILE_USER_INDEX + tile_num),
-                    tx + 4, ty + 2);
+                if (tile_num < 448) {
+                    VDP_setTileMapXY(BG_A,
+                        TILE_ATTR_FULL(pal ? PAL1 : PAL0, 0, vflip, hflip, TILE_USER_INDEX + tile_num),
+                        tx + 4, ty + 2);
+                }
             }
         }
+        screen_dirty = 0;
     }
 }
 
@@ -206,6 +212,9 @@ int main() {
     cpu.port_in = port_in;
     cpu.port_out = port_out;
 
+    // Executa o atraso inicial de boot do hardware SMS antes de entrar no loop de 60 FPS
+    z80_step_n(&cpu, 250000);
+
     while (1) {
         u16 joy = JOY_readJoypad(JOY_1);
 
@@ -214,7 +223,7 @@ int main() {
         }
         prev_joy = joy;
 
-        z80_step_n(&cpu, 8000);
+        z80_step_n(&cpu, 30000);
 
         vdp_status |= 0x80;
         if (sms_vdp_regs[1] & 0x20) {
@@ -223,7 +232,6 @@ int main() {
 
         render_sms_frame();
 
-        // Mostra PC, escritas na VRAM e os 3 bytes de opcode exatos onde o Z80 está
         sprintf(dbg, "PC:%04X VR:%04X OP:%02X %02X %02X",
                 cpu.pc, vram_writes,
                 rb(NULL, cpu.pc), rb(NULL, cpu.pc + 1), rb(NULL, cpu.pc + 2));
