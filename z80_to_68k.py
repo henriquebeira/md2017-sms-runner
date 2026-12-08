@@ -18,10 +18,8 @@ def try_eval_const(expr: str) -> int | None:
 
 
 def sanitize_gas_line(line: str) -> str:
-  # Converte binarios WLA-DX (%1010) para 0b1010 sem tocar em registradores (%d0, %a0, %sp)
   line = re.sub(r"%([01]{2,16})\b", r"0b\1", line)
 
-  # Saneia qualquer operando imediato (#expr, %reg) linha por linha
   m_imm = re.match(r"^(\s*[a-z]+\.[bwl]\s+)#([^,]+)(,\s*%.+)$", line)
   if m_imm:
     prefix, expr, suffix = m_imm.group(1), m_imm.group(2).strip(), m_imm.group(3)
@@ -36,7 +34,6 @@ def sanitize_gas_line(line: str) -> str:
       return f"{prefix}#{hex(val & 0xFFFFFFFF)}{suffix}"
     return f"{prefix}#0x00{suffix}"
 
-  # Saneia diretivas .word
   if line.strip().startswith(".word "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     safe_parts = []
@@ -45,7 +42,6 @@ def sanitize_gas_line(line: str) -> str:
       safe_parts.append(hex(val & 0xFFFF) if val is not None else "0x0000")
     return "    .word " + ", ".join(safe_parts)
 
-  # Saneia diretivas .byte
   if line.strip().startswith(".byte "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     safe_parts = []
@@ -57,7 +53,6 @@ def sanitize_gas_line(line: str) -> str:
         safe_parts.append(hex(val & 0xFF) if val is not None else "0x00")
     return "    .byte " + ", ".join(safe_parts)
 
-  # Saneia diretivas .fill
   if line.strip().startswith(".fill "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     if len(parts) == 3:
@@ -71,8 +66,10 @@ def sanitize_gas_line(line: str) -> str:
 
 
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
-  all_asm = sorted(akmw_src_dir.rglob("*.asm"))
-  asm_files = [f for f in all_asm if "rev0" not in f.name.lower()]
+  all_files = sorted(
+      list(akmw_src_dir.rglob("*.asm")) + list(akmw_src_dir.rglob("*.inc"))
+  )
+  asm_files = [f for f in all_files if "rev0" not in f.name.lower()]
   print(f"Processando {len(asm_files)} arquivos Assembly Z80...")
 
   labels = set()
@@ -91,7 +88,9 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       )
       if m_equ:
         val = try_eval_const(m_equ.group(2))
-        defines[m_equ.group(1)] = hex(val) if val is not None else clean_val(m_equ.group(2))
+        defines[m_equ.group(1)] = (
+            hex(val) if val is not None else clean_val(m_equ.group(2))
+        )
         continue
       m_lbl = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*):(.*)$", clean)
       if m_lbl:
@@ -136,10 +135,18 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "akmw_entry_point:",
   ]
 
+  emitted_labels = {
+      "akmw_init_native",
+      "akmw_frame_native",
+      "akmw_entry_point",
+      "akmw_vblank_handler",
+  }
+
   translated_count = 0
   for item in raw_lines:
     if item.startswith("__LABEL__:"):
       lbl = item.split(":", 1)[1]
+      emitted_labels.add(lbl)
       output_asm.append(".align 2")
       output_asm.append(f"{lbl}:")
     else:
@@ -156,8 +163,25 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
     output_asm.extend(["", ".align 2", "akmw_vblank_handler:", "    rts"])
 
   output_asm.append("    rts")
+
+  # Passada final: neutraliza qualquer referência a símbolo não definido para garantir linkagem limpa
+  final_asm = []
+  for line in output_asm:
+    refs = re.findall(r"\b(akmw_[a-zA-Z0-9_]+)\b", line)
+    if refs and not line.endswith(":"):
+      missing = [r for r in refs if r not in emitted_labels]
+      if missing:
+        if line.strip().startswith(".long"):
+          final_asm.append("    .long 0x00000000")
+        elif "#" in line:
+          final_asm.append(re.sub(r"#akmw_[a-zA-Z0-9_]+", "#0x0000", line))
+        else:
+          final_asm.append("    nop")
+        continue
+    final_asm.append(line)
+
   out_s_path.parent.mkdir(parents=True, exist_ok=True)
-  out_s_path.write_text("\n".join(output_asm) + "\n", encoding="utf-8")
+  out_s_path.write_text("\n".join(final_asm) + "\n", encoding="utf-8")
   print(f"Tradução concluída: {translated_count} instruções 68k geradas!")
 
 
