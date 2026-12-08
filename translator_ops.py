@@ -108,9 +108,9 @@ def translate_instruction(line: str, labels: set) -> list[str]:
           "1:",
       ])
   elif op == "push":
-    out.append(f"    move.l {REG16_MAP.get(args[0].lower(), '%d0')}, -(%sp)")
+    out.append(f"    move.l {REG16_MAP.get(args[0].lower(), '%d0')}, -(%a4)")
   elif op == "pop":
-    out.append(f"    move.l (%sp)+, {REG16_MAP.get(args[0].lower(), '%d0')}")
+    out.append(f"    move.l (%a4)+, {REG16_MAP.get(args[0].lower(), '%d0')}")
   elif op == "out":
     port = clean_val(args[0].strip("()"))
     out.extend(["    moveq #0, %d7", f"    move.b #{port}, %d7", "    jsr bridge_port_out_asm"])
