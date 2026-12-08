@@ -81,22 +81,6 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
 
-  # Inspeciona sms.asm e game.asm para detectar exatamente o alvo de boot
-  detected_boot = None
-  for fpath in asm_files[:3]:
-    lines = [
-        l.split(";")[0].strip()
-        for l in fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
-        if l.split(";")[0].strip()
-    ]
-    print(f"--- {fpath.name} (primeiras 20 linhas) ---")
-    for l in lines[:20]:
-      print("  ", l)
-      if not detected_boot and re.match(r"^(jp|call)\s+([a-zA-Z_][a-zA-Z0-9_]*)$", l, re.I):
-        target = re.match(r"^(jp|call)\s+([a-zA-Z_][a-zA-Z0-9_]*)$", l, re.I).group(2)
-        if "interrupt" not in target.lower():
-          detected_boot = sanitize_label(target)
-
   labels = set()
   defines = {}
   raw_lines = []
@@ -141,8 +125,8 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
         raw_lines.append(clean)
 
   boot_target = (
-      detected_boot
-      if (detected_boot and detected_boot in emitted_labels)
+      "akmw_initGameplayState"
+      if "akmw_initGameplayState" in emitted_labels
       else (emitted_list[0] if emitted_list else "akmw_entry_point")
   )
   vblank_target = (
