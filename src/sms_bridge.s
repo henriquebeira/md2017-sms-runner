@@ -31,6 +31,8 @@ bridge_mem_read8_d7:
     move.l %a1, -(%sp)
     cmpi.l #0x10000, %d7
     bcs.s 1f
+    cmpi.l #0x00400000, %d7
+    bcc.s 1f
     move.l %d7, %a1
     move.b (%a1), %d6
     move.l (%sp)+, %a1
@@ -45,6 +47,8 @@ bridge_mem_read16_d7:
     move.l %a1, -(%sp)
     cmpi.l #0x10000, %d7
     bcs.s 1f
+    cmpi.l #0x003FFFFE, %d7
+    bcc.s 1f
     move.l %d7, %a1
     move.b 1(%a1), %d6
     lsl.w #8, %d6
