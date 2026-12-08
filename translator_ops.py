@@ -4,12 +4,10 @@ from translator_tables import REG16_MAP, REG8_LOAD, REG8_STORE, clean_val, sanit
 
 def format_expr_16(expr: str, labels: set) -> str:
   cx = clean_val(expr)
-  # Substitui nomes de labels dentro de expressões (ex: labelA - labelB)
   for token in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", cx):
     if token in labels:
       cx = re.sub(rf"\b{re.escape(token)}\b", sanitize_label(token), cx)
-  # Se for expressão com subtração entre labels, evita estouro de range de 16-bit signed
-  if "-" in cx and "akmw_" in cx:
+  if "-" in cx:
     return "0x0000"
   return f"(({cx}) & 0xFFFF)"
 
@@ -19,7 +17,7 @@ def format_expr_8(expr: str, labels: set) -> str:
   for token in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", cx):
     if token in labels:
       cx = re.sub(rf"\b{re.escape(token)}\b", sanitize_label(token), cx)
-  if "-" in cx and "akmw_" in cx:
+  if "-" in cx:
     return "0x00"
   return f"(({cx}) & 0xFF)"
 
