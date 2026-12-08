@@ -1,7 +1,7 @@
 import re
 
-# d0.b = A | d1.w = BC | d2.w = DE | d3.w = HL | d4.w = IX | d5.w = IY
-# d6, d7 = scratch | a0 = ponteiro base da memória virtual de 64KB (sms_mem)
+# d0.b = A | d1.l = BC | d2.l = DE | d3.l = HL | d4.l = IX | d5.l = IY
+# d6, d7 = scratch | a0 = sms_mem | a4 = z80_stack_top
 
 REG8_LOAD = {
     "a": "move.b %d0, %d6",
@@ -11,9 +11,9 @@ REG8_LOAD = {
     "e": "move.b %d2, %d6",
     "h": "move.w %d3, %d6\n    lsr.w #8, %d6",
     "l": "move.b %d3, %d6",
-    "(hl)": "moveq #0, %d7\n    move.w %d3, %d7\n    move.b (%a0,%d7.l), %d6",
-    "(bc)": "moveq #0, %d7\n    move.w %d1, %d7\n    move.b (%a0,%d7.l), %d6",
-    "(de)": "moveq #0, %d7\n    move.w %d2, %d7\n    move.b (%a0,%d7.l), %d6",
+    "(hl)": "move.l %d3, %d7\n    jsr bridge_mem_read8_d7",
+    "(bc)": "move.l %d1, %d7\n    jsr bridge_mem_read8_d7",
+    "(de)": "move.l %d2, %d7\n    jsr bridge_mem_read8_d7",
 }
 
 REG8_STORE = {
@@ -33,15 +33,9 @@ REG8_STORE = {
         " or.w %d6, %d3"
     ),
     "l": "move.b %d6, %d3",
-    "(hl)": (
-        "moveq #0, %d7\n    move.w %d3, %d7\n    jsr bridge_mem_write_d7_d6"
-    ),
-    "(bc)": (
-        "moveq #0, %d7\n    move.w %d1, %d7\n    jsr bridge_mem_write_d7_d6"
-    ),
-    "(de)": (
-        "moveq #0, %d7\n    move.w %d2, %d7\n    jsr bridge_mem_write_d7_d6"
-    ),
+    "(hl)": "move.l %d3, %d7\n    jsr bridge_mem_write_d7_d6",
+    "(bc)": "move.l %d1, %d7\n    jsr bridge_mem_write_d7_d6",
+    "(de)": "move.l %d2, %d7\n    jsr bridge_mem_write_d7_d6",
 }
 
 REG16_MAP = {
@@ -50,7 +44,7 @@ REG16_MAP = {
     "hl": "%d3",
     "ix": "%d4",
     "iy": "%d5",
-    "sp": "%sp",
+    "sp": "%a4",
 }
 
 
