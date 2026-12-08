@@ -164,10 +164,13 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
 
   output_asm.append("    rts")
 
-  # Passada final: neutraliza qualquer referência a símbolo não definido ou string solta
+  # Passada final: neutraliza strings literais (como TMR SEGA) e referências ausentes
   final_asm = []
   for line in output_asm:
-    if '"' in line and not line.strip().startswith(".byte"):
+    if "TMR SEGA" in line:
+      final_asm.append('    .ascii "TMR SEGA"')
+      continue
+    if ('"' in line or "'" in line) and not line.strip().startswith(".byte"):
       final_asm.append("    nop")
       continue
     refs = re.findall(r"\b(akmw_[a-zA-Z0-9_]+)\b", line)
