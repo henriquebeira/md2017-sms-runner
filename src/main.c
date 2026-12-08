@@ -1,18 +1,17 @@
 #include <genesis.h>
-#include "resources.h"
-#include "z80.h"
 
 #define MD_PSG_PORT (*(volatile u8*)0xC00011)
 
-z80 cpu;
-u8 sms_ram[0x2000];
+// Memória virtual de 64KB usada diretamente pelo registrador %a0 do código 68k traduzido
+u8 sms_mem[0x10000];
+u8 sms_iff1 = 0;
+
+// Estado do VDP Master System
 u8 sms_vram[0x4000];
 u8 sms_cram[32];
 u8 sms_vdp_regs[16];
-u8 sms_banks[3] = {0, 1, 2};
 u8 tile_dirty[512];
 u8 row_dirty[28];
-
 u32 md_tile_cache[512][8];
 
 u16 vdp_addr = 0;
@@ -22,7 +21,10 @@ u8 vdp_first_byte = 0;
 u8 vdp_status = 0;
 u8 vdp_read_buffer = 0;
 u8 tiles_need_dma = 0;
-u8 current_scanline = 0;
+
+// Funções exportadas do arquivo Assembly traduzido (src/akmw_68k.s)
+extern void akmw_init_native();
+extern void akmw_frame_native();
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
 
@@ -53,67 +55,7 @@ void decode_sms_tile_to_md(const u8* sms_tile, u32* md_tile) {
     }
 }
 
-static uint8_t rb(void* userdata, uint16_t addr) {
-    (void)userdata;
-    if (addr < 0x0400) {
-        return sms_rom_data[addr];
-    } else if (addr < 0x4000) {
-        return sms_rom_data[((u32)sms_banks[0] << 14) | (addr & 0x3FFF)];
-    } else if (addr < 0x8000) {
-        return sms_rom_data[((u32)sms_banks[1] << 14) | (addr & 0x3FFF)];
-    } else if (addr < 0xC000) {
-        return sms_rom_data[((u32)sms_banks[2] << 14) | (addr & 0x3FFF)];
-    } else {
-        return sms_ram[addr & 0x1FFF];
-    }
-}
-
-static void wb(void* userdata, uint16_t addr, uint8_t val) {
-    (void)userdata;
-    if (addr >= 0xC000) {
-        sms_ram[addr & 0x1FFF] = val;
-        if (addr == 0xFFFD) sms_banks[0] = val & 0x07;
-        else if (addr == 0xFFFE) sms_banks[1] = val & 0x07;
-        else if (addr == 0xFFFF) sms_banks[2] = val & 0x07;
-    }
-}
-
-static uint8_t port_in(z80* const z, uint8_t port) {
-    if ((port & 0xC0) == 0x40) {
-        if (port & 1) return (uint8_t)(z->cyc >> 2);
-        return current_scanline;
-    } else if ((port & 0xC0) == 0x80) {
-        if (port & 1) {
-            u8 st = vdp_status;
-            vdp_status &= 0x1F;
-            vdp_latch = 0;
-            return st;
-        } else {
-            u8 ret = vdp_read_buffer;
-            vdp_read_buffer = sms_vram[vdp_addr & 0x3FFF];
-            vdp_addr = (vdp_addr + 1) & 0x3FFF;
-            vdp_latch = 0;
-            return ret;
-        }
-    } else if ((port & 0xC0) == 0xC0) {
-        if (!(port & 1)) {
-            u16 joy = JOY_readJoypad(JOY_1);
-            u8 p = 0xFF;
-            if (joy & BUTTON_UP)    p &= ~(1 << 0);
-            if (joy & BUTTON_DOWN)  p &= ~(1 << 1);
-            if (joy & BUTTON_LEFT)  p &= ~(1 << 2);
-            if (joy & BUTTON_RIGHT) p &= ~(1 << 3);
-            if (joy & BUTTON_B)     p &= ~(1 << 4);
-            if (joy & BUTTON_C)     p &= ~(1 << 5);
-            return p;
-        }
-        return 0xFF;
-    }
-    return 0xFF;
-}
-
-static void port_out(z80* const z, uint8_t port, uint8_t val) {
-    (void)z;
+void bridge_port_out(u8 port, u8 val) {
     if ((port & 0xC0) == 0x40) {
         MD_PSG_PORT = val;
     } else if ((port & 0xC0) == 0x80) {
@@ -162,46 +104,105 @@ static void port_out(z80* const z, uint8_t port, uint8_t val) {
     }
 }
 
-void render_sms_sprites() {
-    u16 sat_base = (sms_vdp_regs[5] & 0x7E) << 7;
-    if (sat_base == 0) sat_base = 0x3F00;
-
-    u16 pat_base = (sms_vdp_regs[6] & 0x04) ? 256 : 0;
-    u8 tall_sprites = (sms_vdp_regs[1] & 0x02) ? 1 : 0;
-    u8 sprite_size = tall_sprites ? SPRITE_SIZE(1, 2) : SPRITE_SIZE(1, 1);
-
-    u16 i;
-    u16 md_spr_idx = 0;
-
-    for (i = 0; i < 64; i++) {
-        u8 sy = sms_vram[(sat_base + i) & 0x3FFF];
-        if (sy == 0xD0) break;
-
-        u8 sx = sms_vram[(sat_base + 0x80 + i * 2) & 0x3FFF];
-        u8 tile = sms_vram[(sat_base + 0x80 + i * 2 + 1) & 0x3FFF];
-
-        if (tall_sprites) tile &= 0xFE;
-        u16 final_tile = pat_base + tile;
-
-        if (final_tile < 512 && sy < 224) {
-            s16 pos_x = (s16)sx + 32;
-            s16 pos_y = (s16)sy + 1 + 16;
-
-            VDP_setSpriteFull(md_spr_idx, pos_x, pos_y, sprite_size,
-                TILE_ATTR_FULL(PAL1, 1, FALSE, FALSE, TILE_USER_INDEX + final_tile),
-                md_spr_idx + 1);
-            md_spr_idx++;
+u8 bridge_port_in(u8 port) {
+    if ((port & 0xC0) == 0x80) {
+        if (port & 1) {
+            u8 st = vdp_status;
+            vdp_status &= 0x1F;
+            vdp_latch = 0;
+            return st;
+        } else {
+            u8 ret = vdp_read_buffer;
+            vdp_read_buffer = sms_vram[vdp_addr & 0x3FFF];
+            vdp_addr = (vdp_addr + 1) & 0x3FFF;
+            vdp_latch = 0;
+            return ret;
+        }
+    } else if ((port & 0xC0) == 0xC0) {
+        if (!(port & 1)) {
+            u16 joy = JOY_readJoypad(JOY_1);
+            u8 p = 0xFF;
+            if (joy & BUTTON_UP)    p &= ~(1 << 0);
+            if (joy & BUTTON_DOWN)  p &= ~(1 << 1);
+            if (joy & BUTTON_LEFT)  p &= ~(1 << 2);
+            if (joy & BUTTON_RIGHT) p &= ~(1 << 3);
+            if (joy & BUTTON_B)     p &= ~(1 << 4);
+            if (joy & BUTTON_C)     p &= ~(1 << 5);
+            return p;
         }
     }
-
-    if (md_spr_idx > 0) {
-        VDP_setSpriteLink(md_spr_idx - 1, 0);
-    } else {
-        VDP_setSpritePosition(0, -32, -32);
-        VDP_setSpriteLink(0, 0);
-    }
-    VDP_updateSprites(md_spr_idx > 0 ? md_spr_idx : 1, CPU);
+    return 0xFF;
 }
+
+// Wrappers Assembly -> C chamados pelo código 68k traduzido
+asm(
+    ".global bridge_port_out_asm\n"
+    "bridge_port_out_asm:\n"
+    "    move.l %d0, -(%sp)\n"
+    "    move.l %d7, -(%sp)\n"
+    "    jsr bridge_port_out\n"
+    "    addq.l #8, %sp\n"
+    "    rts\n"
+    ".global bridge_port_in_asm\n"
+    "bridge_port_in_asm:\n"
+    "    move.l %d7, -(%sp)\n"
+    "    jsr bridge_port_in\n"
+    "    addq.l #4, %sp\n"
+    "    rts\n"
+    ".global bridge_mem_read8_d7\n"
+    "bridge_mem_read8_d7:\n"
+    "    andi.l #0xFFFF, %d7\n"
+    "    move.b (%a0,%d7.l), %d6\n"
+    "    rts\n"
+    ".global bridge_mem_read16_d7\n"
+    "bridge_mem_read16_d7:\n"
+    "    andi.l #0xFFFF, %d7\n"
+    "    move.b 1(%a0,%d7.l), %d6\n"
+    "    lsl.w #8, %d6\n"
+    "    move.b (%a0,%d7.l), %d6\n"
+    "    rts\n"
+    ".global bridge_mem_write_d7_d6\n"
+    "bridge_mem_write_d7_d6:\n"
+    "    andi.l #0xFFFF, %d7\n"
+    "    move.b %d6, (%a0,%d7.l)\n"
+    "    rts\n"
+    ".global bridge_mem_write16_d7_d6\n"
+    "bridge_mem_write16_d7_d6:\n"
+    "    andi.l #0xFFFF, %d7\n"
+    "    move.b %d6, (%a0,%d7.l)\n"
+    "    lsr.w #8, %d6\n"
+    "    move.b %d6, 1(%a0,%d7.l)\n"
+    "    rts\n"
+    ".global bridge_z80_ldir\n"
+    "bridge_z80_ldir:\n"
+    "    andi.l #0xFFFF, %d1\n"
+    "    beq.s 2f\n"
+    "    andi.l #0xFFFF, %d2\n"
+    "    andi.l #0xFFFF, %d3\n"
+    "1:  move.b (%a0,%d3.l), (%a0,%d2.l)\n"
+    "    addq.w #1, %d3\n"
+    "    addq.w #1, %d2\n"
+    "    subq.w #1, %d1\n"
+    "    bne.s 1b\n"
+    "2:  rts\n"
+    ".global bridge_z80_otir\n"
+    "bridge_z80_otir:\n"
+    "    andi.l #0xFFFF, %d3\n"
+    "    move.w %d1, %d6\n"
+    "    lsr.w #8, %d6\n"
+    "    andi.w #0xFF, %d6\n"
+    "    beq.s 2f\n"
+    "1:  move.b (%a0,%d3.l), %d0\n"
+    "    move.b %d1, %d7\n"
+    "    movem.l %d1/%d3/%d6, -(%sp)\n"
+    "    jsr bridge_port_out_asm\n"
+    "    movem.l (%sp)+, %d1/%d3/%d6\n"
+    "    addq.w #1, %d3\n"
+    "    subq.b #1, %d6\n"
+    "    bne.s 1b\n"
+    "2:  andi.w #0x00FF, %d1\n"
+    "    rts\n"
+);
 
 void render_sms_frame() {
     u16 i, tx, ty;
@@ -248,41 +249,23 @@ void render_sms_frame() {
 
     VDP_setHorizontalScroll(BG_A, (s16)sms_vdp_regs[8]);
     VDP_setVerticalScroll(BG_A, (s16)sms_vdp_regs[9]);
-    render_sms_sprites();
 }
 
 int main() {
-    u16 prev_joy = 0;
-
     VDP_setScreenWidth320();
     JOY_init();
 
-    z80_init(&cpu);
-    cpu.read_byte = rb;
-    cpu.write_byte = wb;
-    cpu.port_in = port_in;
-    cpu.port_out = port_out;
+    PAL_setColor(0, RGB3_3_3_TO_VDPCOLOR(1, 2, 5));
+    PAL_setColor(15, RGB3_3_3_TO_VDPCOLOR(7, 7, 7));
+    VDP_drawText("AKMW NATIVO 68000 - INICIANDO...", 4, 2);
+
+    akmw_init_native();
 
     while (1) {
-        u16 joy = JOY_readJoypad(JOY_1);
-
-        if ((joy & BUTTON_START) && !(prev_joy & BUTTON_START)) {
-            z80_gen_nmi(&cpu);
-        }
-        prev_joy = joy;
-
-        // Executa a janela ativa sem quebrar o latch de 2 bytes da porta 0xBF
-        current_scanline = 100;
-        z80_step_n(&cpu, 32000);
-
-        // Dispara apenas a interrupção VBlank oficial
-        current_scanline = 192;
         vdp_status |= 0x80;
-        if (sms_vdp_regs[1] & 0x20) {
-            z80_gen_int(&cpu, 0xFF);
+        if (sms_iff1) {
+            akmw_frame_native();
         }
-        z80_step_n(&cpu, 6000);
-
         render_sms_frame();
         SYS_doVBlankProcess();
     }
