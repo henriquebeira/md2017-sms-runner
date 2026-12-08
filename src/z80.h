@@ -1,8 +1,12 @@
 #ifndef Z80_H_
 #define Z80_H_
 
-#include <stdint.h>
-#include <stdbool.h>
+#include <genesis.h>
+
+typedef u8 uint8_t;
+typedef u16 uint16_t;
+typedef u32 uint32_t;
+typedef s8 int8_t;
 
 typedef struct z80 z80;
 struct z80 {
