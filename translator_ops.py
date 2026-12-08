@@ -68,9 +68,9 @@ def translate_instruction(line: str, labels: set) -> list[str]:
         out.extend([
             "    btst #0, %d3",
             "    bne.s 1f",
-            "    cmpi.l #0x000200, %d3",
+            "    cmpi.l #akmw_entry_point, %d3",
             "    bcs.s 1f",
-            "    cmpi.l #0x080000, %d3",
+            "    cmpi.l #akmw_code_end, %d3",
             "    bcc.s 1f",
             "    move.l %d3, %a1",
             "    jmp (%a1)",
