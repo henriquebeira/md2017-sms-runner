@@ -12,7 +12,6 @@ u8 sms_vdp_regs[16];
 u8 sms_banks[3] = {0, 1, 2};
 u8 tile_dirty[512];
 
-// Buffer de cache em RAM para envio ultra-rápido por DMA ao VDP do Mega Drive
 u32 md_tile_cache[512][8];
 
 u16 vdp_addr = 0;
@@ -24,7 +23,7 @@ u8 vdp_read_buffer = 0;
 u8 screen_dirty = 0;
 u8 tiles_need_dma = 0;
 unsigned long frame_start_cyc = 0;
-u32 frame_cycles_target = 45000;
+u32 frame_cycles_target = 28000;
 
 const u8 sms_to_md_channel[4] = {0, 2, 5, 7};
 
@@ -36,15 +35,15 @@ u16 convert_sms_color_to_md(u8 sms_color) {
 }
 
 void decode_sms_tile_to_md(const u8* sms_tile, u32* md_tile) {
-    u16 y;
+    u16 y, x;
     for (y = 0; y < 8; y++) {
         u8 bp0 = sms_tile[y * 4 + 0];
         u8 bp1 = sms_tile[y * 4 + 1];
         u8 bp2 = sms_tile[y * 4 + 2];
         u8 bp3 = sms_tile[y * 4 + 3];
         u32 row = 0;
-        u8 bit;
-        for (bit = 0; bit < 8; bit++) {
+        for (x = 0; x < 8; x++) {
+            u8 bit = 7 - x;
             u8 color = ((bp0 >> bit) & 1)
                      | (((bp1 >> bit) & 1) << 1)
                      | (((bp2 >> bit) & 1) << 2)
@@ -82,14 +81,10 @@ static void wb(void* userdata, uint16_t addr, uint8_t val) {
 
 static uint8_t port_in(z80* const z, uint8_t port) {
     if ((port & 0xC0) == 0x40) {
-        if (port & 1) {
-            // H-Counter pseudo-aleatório (usado como seed de RNG pelo Alex Kidd)
-            return (uint8_t)(z->cyc >> 2);
-        }
-        // V-Counter sincronizado com a posição real dentro do frame (0..261 -> 0..255)
+        if (port & 1) return (uint8_t)(z->cyc >> 2);
         u32 elapsed = (u32)(z->cyc - frame_start_cyc);
         u16 line = (u16)((elapsed * 262) / frame_cycles_target);
-        if (line > 218) line -= 6; // Pulo oficial do V-Counter NTSC do Master System
+        if (line > 218) line -= 6;
         return (uint8_t)(line & 0xFF);
     } else if ((port & 0xC0) == 0x80) {
         if (port & 1) {
@@ -211,15 +206,19 @@ void render_sms_sprites() {
 void render_sms_frame() {
     u16 i, tx, ty;
 
-    // Decodifica todos os tiles modificados no cache e envia em 1 único bloco DMA
     if (tiles_need_dma) {
+        u16 first = 512, last = 0;
         for (i = 0; i < 512; i++) {
             if (tile_dirty[i]) {
                 decode_sms_tile_to_md(&sms_vram[i * 32], md_tile_cache[i]);
                 tile_dirty[i] = 0;
+                if (i < first) first = i;
+                if (i > last) last = i;
             }
         }
-        VDP_loadTileData((const u32*)md_tile_cache, TILE_USER_INDEX, 512, DMA);
+        if (first <= last) {
+            VDP_loadTileData((const u32*)md_tile_cache[first], TILE_USER_INDEX + first, (last - first) + 1, DMA);
+        }
         tiles_need_dma = 0;
     }
 
@@ -253,6 +252,7 @@ void render_sms_frame() {
 }
 
 int main() {
+    char dbg[32];
     u16 prev_joy = 0;
 
     VDP_setScreenWidth320();
@@ -281,6 +281,12 @@ int main() {
         }
 
         render_sms_frame();
+
+        // Telemetria discreta na última linha para diagnóstico de travamento
+        sprintf(dbg, "PC:%04X OP:%02X %02X %02X",
+                cpu.pc, rb(NULL, cpu.pc), rb(NULL, cpu.pc + 1), rb(NULL, cpu.pc + 2));
+        VDP_drawText(dbg, 1, 27);
+
         SYS_doVBlankProcess();
     }
 
