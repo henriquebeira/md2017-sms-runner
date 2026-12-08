@@ -55,7 +55,7 @@ void decode_sms_tile_to_md(const u8* sms_tile, u32* md_tile) {
     }
 }
 
-void bridge_port_out(u8 port, u8 val) {
+__attribute__((used)) void bridge_port_out(u8 port, u8 val) {
     if ((port & 0xC0) == 0x40) {
         MD_PSG_PORT = val;
     } else if ((port & 0xC0) == 0x80) {
@@ -104,7 +104,7 @@ void bridge_port_out(u8 port, u8 val) {
     }
 }
 
-u8 bridge_port_in(u8 port) {
+__attribute__((used)) u8 bridge_port_in(u8 port) {
     if ((port & 0xC0) == 0x80) {
         if (port & 1) {
             u8 st = vdp_status;
