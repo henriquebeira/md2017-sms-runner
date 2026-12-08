@@ -21,7 +21,7 @@ def sanitize_gas_line(line: str) -> str:
   # Converte binarios WLA-DX (%1010) para 0b1010 sem tocar em registradores (%d0, %a0, %sp)
   line = re.sub(r"%([01]{2,16})\b", r"0b\1", line)
 
-  # Saneia operandos imediatos (#expr, %reg)
+  # Saneia qualquer operando imediato (#expr, %reg) linha por linha
   m_imm = re.match(r"^(\s*[a-z]+\.[bwl]\s+)#([^,]+)(,\s*%.+)$", line)
   if m_imm:
     prefix, expr, suffix = m_imm.group(1), m_imm.group(2).strip(), m_imm.group(3)
