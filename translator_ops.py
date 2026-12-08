@@ -78,13 +78,19 @@ def translate_instruction(line: str, labels: set) -> list[str]:
         ])
       else:
         lbl = is_single_label(args[0], labels)
-        out.append(f"    jmp {lbl}" if lbl else "    rts")
+        if lbl in ("akmw_mainLoop", "akmw_main_loop"):
+          out.append("    rts")
+        else:
+          out.append(f"    jmp {lbl}" if lbl else "    rts")
     elif len(args) == 2:
       cc = args[0].lower()
       lbl = is_single_label(args[1], labels)
       if lbl:
         inv = {"z": "bne", "nz": "beq", "c": "bcc", "nc": "bcs", "m": "bpl", "p": "bmi"}.get(cc, "bne")
-        out.extend([f"    {inv}.s 1f", f"    jmp {lbl}", "1:"])
+        if lbl in ("akmw_mainLoop", "akmw_main_loop"):
+          out.extend([f"    {inv}.s 1f", "    rts", "1:"])
+        else:
+          out.extend([f"    {inv}.s 1f", f"    jmp {lbl}", "1:"])
   elif op == "call":
     if len(args) == 1:
       lbl = is_single_label(args[0], labels)
