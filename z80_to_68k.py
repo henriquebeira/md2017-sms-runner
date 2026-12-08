@@ -65,12 +65,22 @@ def sanitize_gas_line(line: str) -> str:
   return line
 
 
-def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
+def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
+  # Prioriza main.asm / akmw.asm primeiro para o entry point 0x0000 ficar no topo
   all_files = sorted(
       list(akmw_src_dir.rglob("*.asm")) + list(akmw_src_dir.rglob("*.inc"))
   )
-  asm_files = [f for f in all_files if "rev0" not in f.name.lower()]
-  print(f"Processando {len(asm_files)} arquivos Assembly Z80...")
+  filtered = [f for f in all_files if "rev0" not in f.name.lower()]
+  main_candidates = [
+      f for f in filtered if f.name.lower() in ("main.asm", "akmw.asm", "header.asm", "boot.asm")
+  ]
+  others = [f for f in filtered if f not in main_candidates]
+  return main_candidates + others
+
+
+def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
+  asm_files = collect_files_in_order(akmw_src_dir)
+  print(f"Ordem inicial: {[f.name for f in asm_files[:5]]}")
 
   labels = set()
   defines = {}
@@ -106,6 +116,17 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       else:
         raw_lines.append(clean)
 
+  # Identifica os nomes exatos das rotinas de boot e VBlank no disassembly
+  boot_target = next(
+      (l for l in labels if l in ("akmw_reset", "akmw_init", "akmw_start", "akmw_main", "akmw_boot")),
+      "akmw_entry_point",
+  )
+  vblank_target = next(
+      (l for l in labels if "vblank" in l.lower() or "int" in l.lower() or l == "akmw_irq"),
+      "akmw_vblank_fallback",
+  )
+  print(f"Entry point detectado: {boot_target} | VBlank detectado: {vblank_target}")
+
   output_asm = [
       "/* GERADO AUTOMATICAMENTE POR z80_to_68k.py A PARTIR DE AKMW */",
       ".section .text",
@@ -120,14 +141,14 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "    moveq #0, %d1",
       "    moveq #0, %d2",
       "    moveq #0, %d3",
-      "    jsr akmw_entry_point",
+      f"    jsr {boot_target}",
       "    movem.l (%sp)+, %d2-%d7/%a2-%a6",
       "    rts",
       "",
       "akmw_frame_native:",
       "    movem.l %d2-%d7/%a2-%a6, -(%sp)",
       "    lea sms_mem, %a0",
-      "    jsr akmw_vblank_handler",
+      f"    jsr {vblank_target}",
       "    movem.l (%sp)+, %d2-%d7/%a2-%a6",
       "    rts",
       "",
@@ -139,7 +160,7 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "akmw_init_native",
       "akmw_frame_native",
       "akmw_entry_point",
-      "akmw_vblank_handler",
+      "akmw_vblank_fallback",
   }
 
   translated_count = 0
@@ -159,12 +180,8 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
           output_asm.append(sanitize_gas_line(inst))
         translated_count += 1
 
-  if "akmw_vblank_handler:" not in output_asm:
-    output_asm.extend(["", ".align 2", "akmw_vblank_handler:", "    rts"])
+  output_asm.extend(["", ".align 2", "akmw_vblank_fallback:", "    rts"])
 
-  output_asm.append("    rts")
-
-  # Passada final: neutraliza strings literais (como TMR SEGA) e referências ausentes
   final_asm = []
   for line in output_asm:
     if "TMR SEGA" in line:
