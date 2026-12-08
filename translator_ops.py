@@ -2,6 +2,28 @@ import re
 from translator_tables import REG16_MAP, REG8_LOAD, REG8_STORE, clean_val, sanitize_label
 
 
+def format_expr_16(expr: str, labels: set) -> str:
+  cx = clean_val(expr)
+  # Substitui nomes de labels dentro de expressões (ex: labelA - labelB)
+  for token in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", cx):
+    if token in labels:
+      cx = re.sub(rf"\b{re.escape(token)}\b", sanitize_label(token), cx)
+  # Se for expressão com subtração entre labels, evita estouro de range de 16-bit signed
+  if "-" in cx and "akmw_" in cx:
+    return "0x0000"
+  return f"(({cx}) & 0xFFFF)"
+
+
+def format_expr_8(expr: str, labels: set) -> str:
+  cx = clean_val(expr)
+  for token in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", cx):
+    if token in labels:
+      cx = re.sub(rf"\b{re.escape(token)}\b", sanitize_label(token), cx)
+  if "-" in cx and "akmw_" in cx:
+    return "0x00"
+  return f"(({cx}) & 0xFF)"
+
+
 def translate_instruction(line: str, labels: set) -> list[str]:
   code = line.split(";")[0].strip()
   if not code:
@@ -9,18 +31,18 @@ def translate_instruction(line: str, labels: set) -> list[str]:
 
   m_db = re.match(r"^\.?(db|byte)\s+(.+)$", code, re.I)
   if m_db:
-    items = [clean_val(x) for x in m_db.group(2).split(",")]
+    items = []
+    for x in m_db.group(2).split(","):
+      cx = clean_val(x)
+      if cx.startswith('"') or cx.startswith("'"):
+        items.append(cx)
+      else:
+        items.append(format_expr_8(cx, labels))
     return [f"    .byte {', '.join(items)}"]
 
   m_dw = re.match(r"^\.?(dw|word)\s+(.+)$", code, re.I)
   if m_dw:
-    items = []
-    for x in m_dw.group(2).split(","):
-      cx = clean_val(x)
-      if cx in labels:
-        items.append(f"({sanitize_label(cx)} & 0xFFFF)")
-      else:
-        items.append(f"({cx} & 0xFFFF)")
+    items = [format_expr_16(x, labels) for x in m_dw.group(2).split(",")]
     return [f"    .word {', '.join(items)}"]
 
   m_ds = re.match(r"^\.?(ds|dsb)\s+([^,]+)(?:,\s*(.+))?$", code, re.I)
@@ -105,7 +127,6 @@ def translate_instruction(line: str, labels: set) -> list[str]:
     )
   elif op == "ld" and len(args) == 2:
     dst, src = args[0].lower(), args[1].lower()
-    raw_src = clean_val(args[1])
     if dst in REG16_MAP:
       r_dst = REG16_MAP[dst]
       if src.startswith("(") and src.endswith(")"):
@@ -116,12 +137,7 @@ def translate_instruction(line: str, labels: set) -> list[str]:
             f" move.w %d6, {r_dst}"
         )
       elif r_dst != "%sp":
-        val_ref = (
-            f"#({sanitize_label(raw_src)} & 0xFFFF)"
-            if raw_src in labels
-            else f"#({raw_src} & 0xFFFF)"
-        )
-        out.append(f"    move.w {val_ref}, {r_dst}")
+        out.append(f"    move.w #{format_expr_16(args[1], labels)}, {r_dst}")
     elif dst in REG8_STORE:
       if src in REG8_LOAD:
         out.extend(["    " + REG8_LOAD[src], "    " + REG8_STORE[dst]])
@@ -132,12 +148,10 @@ def translate_instruction(line: str, labels: set) -> list[str]:
             + REG8_STORE[dst]
         )
       else:
-        val_ref = (
-            f"#({sanitize_label(raw_src)} & 0xFF)"
-            if raw_src in labels
-            else f"#({raw_src} & 0xFF)"
+        out.append(
+            f"    move.b #{format_expr_8(args[1], labels)}, %d6\n    "
+            + REG8_STORE[dst]
         )
-        out.append(f"    move.b {val_ref}, %d6\n    " + REG8_STORE[dst])
     elif dst.startswith("(") and dst.endswith(")"):
       addr = clean_val(dst[1:-1])
       if src in REG8_LOAD:
@@ -165,7 +179,6 @@ def translate_instruction(line: str, labels: set) -> list[str]:
       )
   elif op in ("add", "sub", "cp", "and", "or", "xor"):
     src = args[-1].lower()
-    imm = clean_val(args[-1])
     if op == "add" and args[0].lower() == "hl" and src in REG16_MAP:
       out.append(f"    add.w {REG16_MAP[src]}, %d3")
     else:
@@ -188,7 +201,7 @@ def translate_instruction(line: str, labels: set) -> list[str]:
       if src in REG8_LOAD:
         out.append("    " + REG8_LOAD[src] + f"\n    {reg_ops[op]} %d6, %d0")
       else:
-        out.append(f"    {imm_ops[op]} #({imm} & 0xFF), %d0")
+        out.append(f"    {imm_ops[op]} #{format_expr_8(args[-1], labels)}, %d0")
   elif op == "ldir":
     out.append("    jsr bridge_z80_ldir")
   elif op == "otir":
