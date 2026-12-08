@@ -5,31 +5,53 @@ from translator_ops import translate_instruction
 from translator_tables import clean_val, sanitize_label
 
 
+def try_eval_const(expr: str) -> str:
+  c = clean_val(expr)
+  if re.fullmatch(r"[0-9a-fA-FxXbB\s\+\-\*\/\(\)\|\&\^\~\<\>]+", c):
+    try:
+      val = eval(c, {"__builtins__": None}, {})
+      if isinstance(val, int):
+        return hex(val & 0xFFFF)
+    except Exception:
+      pass
+  return c
+
+
 def sanitize_gas_line(line: str) -> str:
   # Converte binarios WLA-DX (%1010) para 0b1010 sem tocar em registradores (%d0, %a0, %sp)
   line = re.sub(r"%([01]{2,16})\b", r"0b\1", line)
 
-  # Se uma instrução imediata #(...) contiver label akmw_ misturada com operadores bit-a-bit ou aritméticos,
-  # o GNU Assembler não consegue resolver em 8/16 bits -> substitui por #0x00
-  if "#((" in line and "akmw_" in line:
-    line = re.sub(r"#\(\([^)]*akmw_[^)]*\)\s*&\s*0xFF\)", "#0x00", line)
-    line = re.sub(r"#\(\([^)]*akmw_[^)]*\)\s*&\s*0xFFFF\)", "#0x0000", line)
+  # Avalia ou limpa expressões imediatas #((...) & 0xFF) ou #((...) & 0xFFFF)
+  def repl_imm(m):
+    inner = m.group(1)
+    mask = m.group(2)
+    evaluated = try_eval_const(inner)
+    if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", evaluated):
+      v = int(evaluated, 0) & (0xFF if mask == "0xFF" else 0xFFFF)
+      return f"#{hex(v)}"
+    if re.fullmatch(r"akmw_[a-zA-Z0-9_]+", inner.strip()):
+      return f"#({inner.strip()} & {mask})"
+    return "#0x00" if mask == "0xFF" else "#0x0000"
 
-  # Saneia diretivas .word
+  line = re.sub(
+      r"#\(\(([^)]+)\)\s*&\s*(0xFF|0xFFFF)\)", repl_imm, line
+  )
+
+  # Saneia diretivas .word para aceitar apenas números simples ou uma única label akmw_
   if line.strip().startswith(".word "):
     parts = [p.strip() for p in line.strip()[6:].split(",")]
     safe_parts = []
     for p in parts:
-      if (
-          "-" in p
-          or ">" in p
-          or "<" in p
-          or "|" in p
-          or ("akmw_" in p and ("+" in p or "&" in p))
-      ):
-        safe_parts.append("0x0000")
+      inner = p.strip("()")
+      if inner.endswith("& 0xFFFF"):
+        inner = inner[:-8].strip("() ")
+      evaluated = try_eval_const(inner)
+      if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", evaluated):
+        safe_parts.append(hex(int(evaluated, 0) & 0xFFFF))
+      elif re.fullmatch(r"akmw_[a-zA-Z0-9_]+", inner):
+        safe_parts.append(f"({inner} & 0xFFFF)")
       else:
-        safe_parts.append(p)
+        safe_parts.append("0x0000")
     return "    .word " + ", ".join(safe_parts)
 
   # Saneia diretivas .byte
@@ -39,17 +61,15 @@ def sanitize_gas_line(line: str) -> str:
     for p in parts:
       if p.startswith('"') or p.startswith("'"):
         safe_parts.append(p)
-      elif (
-          "-" in p
-          or ">" in p
-          or "<" in p
-          or "|" in p
-          or "akmw_" in p
-          or " " in p.strip("()")
-      ):
-        safe_parts.append("0x00")
+        continue
+      inner = p.strip("()")
+      if inner.endswith("& 0xFF"):
+        inner = inner[:-6].strip("() ")
+      evaluated = try_eval_const(inner)
+      if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", evaluated):
+        safe_parts.append(hex(int(evaluated, 0) & 0xFF))
       else:
-        safe_parts.append(p)
+        safe_parts.append("0x00")
     return "    .byte " + ", ".join(safe_parts)
 
   return line
@@ -75,7 +95,7 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
           re.I,
       )
       if m_equ:
-        defines[m_equ.group(1)] = clean_val(m_equ.group(2))
+        defines[m_equ.group(1)] = try_eval_const(m_equ.group(2))
         continue
       m_lbl = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*):(.*)$", clean)
       if m_lbl:
