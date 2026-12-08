@@ -66,7 +66,6 @@ def sanitize_gas_line(line: str) -> str:
 
 
 def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
-  # Verifica tanto akmw_repo/src quanto akmw_repo (raiz)
   root_dir = akmw_src_dir.parent
   all_files = sorted(
       list(akmw_src_dir.rglob("*.asm"))
@@ -84,14 +83,6 @@ def collect_files_in_order(akmw_src_dir: Path) -> list[Path]:
 
 def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
   asm_files = collect_files_in_order(akmw_src_dir)
-
-  for f in asm_files[:2]:
-    if f.name.lower() == "akmw.asm":
-      print("--- CONTEÚDO DE akmw.asm ---")
-      for l in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-        s = l.split(";")[0].strip()
-        if s:
-          print("  ", s)
 
   labels = set()
   defines = {}
@@ -150,6 +141,12 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
 
   output_asm = [
       "/* GERADO AUTOMATICAMENTE POR z80_to_68k.py A PARTIR DE AKMW */",
+      ".section .bss",
+      ".align 2",
+      "z80_stack_area:",
+      "    .skip 512",
+      "z80_stack_top:",
+      "",
       ".section .text",
       ".align 2",
       ".global akmw_init_native",
@@ -158,6 +155,7 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "akmw_init_native:",
       "    movem.l %d2-%d7/%a2-%a6, -(%sp)",
       "    lea sms_mem, %a0",
+      "    lea z80_stack_top, %a4",
       "    moveq #0, %d0",
       "    moveq #0, %d1",
       "    moveq #0, %d2",
@@ -169,6 +167,7 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
       "akmw_frame_native:",
       "    movem.l %d2-%d7/%a2-%a6, -(%sp)",
       "    lea sms_mem, %a0",
+      "    lea z80_stack_top, %a4",
       f"    jsr {vblank_target}",
       "    movem.l (%sp)+, %d2-%d7/%a2-%a6",
       "    rts",
@@ -193,7 +192,6 @@ def build_68k_source(akmw_src_dir: Path, out_s_path: Path):
         first_s = insts[0].strip()
         is_data = first_s.startswith((".byte", ".word", ".long", ".fill"))
         if is_data and in_code:
-          # Impede que o 68000 execute bytes de tabelas/gráficos caso falte rts no Z80
           output_asm.append("    rts")
           in_code = False
         elif not is_data:
