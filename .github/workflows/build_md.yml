@@ -6,6 +6,8 @@ on:
     paths:
       - 'src/**'
       - 'z80_to_68k.py'
+      - 'translator_ops.py'
+      - 'translator_tables.py'
       - '.github/workflows/build_md.yml'
   workflow_dispatch:
 
@@ -17,10 +19,11 @@ jobs:
       - name: Baixar repositório
         uses: actions/checkout@v4
 
-      - name: Clonar disassembly oficial AKMW
-        run: |
-          rm -rf /tmp/akmw
-          git clone --depth 1 https://github.com /tmp/akmw
+      - name: Baixar disassembly oficial AKMW
+        uses: actions/checkout@v4
+        with:
+          repository: lhsazevedo/akmw
+          path: akmw_repo
 
       - name: Configurar Python 3.11
         uses: actions/setup-python@v5
@@ -28,7 +31,7 @@ jobs:
           python-version: '3.11'
 
       - name: Traduzir Z80 (AKMW) para Assembly Motorola 68000
-        run: python z80_to_68k.py /tmp/akmw/src src/akmw_68k.s
+        run: python z80_to_68k.py akmw_repo/src src/akmw_68k.s
 
       - name: Compilar ROM Nativa de Mega Drive via Docker SGDK
         run: |
