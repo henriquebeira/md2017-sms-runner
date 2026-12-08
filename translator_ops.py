@@ -4,8 +4,9 @@ from translator_tables import REG16_MAP, REG8_LOAD, REG8_STORE, clean_val, sanit
 
 def is_single_label(expr: str, labels: set) -> str | None:
   c = clean_val(expr).strip("() ")
-  if c in labels:
-    return sanitize_label(c)
+  s = sanitize_label(c)
+  if c in labels or s in labels:
+    return s
   if re.fullmatch(r"akmw_[a-zA-Z0-9_]+", c):
     return c
   return None
@@ -107,9 +108,9 @@ def translate_instruction(line: str, labels: set) -> list[str]:
           "1:",
       ])
   elif op == "push":
-    out.append(f"    move.w {REG16_MAP.get(args[0].lower(), '%d0')}, -(%sp)")
+    out.append(f"    move.l {REG16_MAP.get(args[0].lower(), '%d0')}, -(%sp)")
   elif op == "pop":
-    out.append(f"    move.w (%sp)+, {REG16_MAP.get(args[0].lower(), '%d0')}")
+    out.append(f"    move.l (%sp)+, {REG16_MAP.get(args[0].lower(), '%d0')}")
   elif op == "out":
     port = clean_val(args[0].strip("()"))
     out.extend([
@@ -135,16 +136,31 @@ def translate_instruction(line: str, labels: set) -> list[str]:
         out.extend([
             f"    move.l #{addr_ref}, %d7",
             "    jsr bridge_mem_read16_d7",
-            f"    move.w %d6, {r_dst}",
+            f"    move.l %d6, {r_dst}",
         ])
       elif r_dst != "%sp":
         lbl = is_single_label(args[1], labels)
         if lbl:
-          out.extend([f"    move.l #{lbl}, %d6", f"    move.w %d6, {r_dst}"])
+          out.append(f"    move.l #{lbl}, {r_dst}")
         else:
-          out.append(f"    move.w #{clean_val(args[1])}, {r_dst}")
+          out.append(f"    move.l #{clean_val(args[1])}, {r_dst}")
     elif dst in REG8_STORE:
-      if src in REG8_LOAD:
+      if src == "(hl)":
+        out.extend([
+            "    move.l %d3, %d7",
+            "    jsr bridge_mem_read8_d7",
+        ] + REG8_STORE[dst].splitlines())
+      elif src == "(de)":
+        out.extend([
+            "    move.l %d2, %d7",
+            "    jsr bridge_mem_read8_d7",
+        ] + REG8_STORE[dst].splitlines())
+      elif src == "(bc)":
+        out.extend([
+            "    move.l %d1, %d7",
+            "    jsr bridge_mem_read8_d7",
+        ] + REG8_STORE[dst].splitlines())
+      elif src in REG8_LOAD:
         out.extend(REG8_LOAD[src].splitlines())
         out.extend(REG8_STORE[dst].splitlines())
       elif src.startswith("(") and src.endswith(")"):
@@ -171,16 +187,16 @@ def translate_instruction(line: str, labels: set) -> list[str]:
         )
       elif src in REG16_MAP:
         out.extend([
-            f"    move.w {REG16_MAP[src]}, %d6",
+            f"    move.l {REG16_MAP[src]}, %d6",
             f"    move.l #{addr_ref}, %d7",
             "    jsr bridge_mem_write16_d7_d6",
         ])
   elif op in ("inc", "dec") and len(args) == 1:
     r = args[0].lower()
-    m16 = "addq.w" if op == "inc" else "subq.w"
+    m32 = "addq.l" if op == "inc" else "subq.l"
     m8 = "addq.b" if op == "inc" else "subq.b"
     if r in REG16_MAP:
-      out.append(f"    {m16} #1, {REG16_MAP[r]}")
+      out.append(f"    {m32} #1, {REG16_MAP[r]}")
     elif r in REG8_LOAD:
       out.extend(
           REG8_LOAD[r].splitlines()
@@ -190,7 +206,7 @@ def translate_instruction(line: str, labels: set) -> list[str]:
   elif op in ("add", "sub", "cp", "and", "or", "xor"):
     src = args[-1].lower()
     if op == "add" and args[0].lower() == "hl" and src in REG16_MAP:
-      out.append(f"    add.w {REG16_MAP[src]}, %d3")
+      out.append(f"    add.l {REG16_MAP[src]}, %d3")
     else:
       reg_ops = {
           "add": "add.b",
