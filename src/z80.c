@@ -52,6 +52,18 @@ void z80_step(z80* const z) {
     uint8_t op = nextb(z);
     z->cyc += 4;
 
+    // Acelerador de loop ocioso: DEC BC (0B) + LD A,B (78) + OR C (B1) + JR NZ,-6 (20 FA)
+    if (op == 0x0B && rb(z, z->pc) == 0x78 && rb(z, z->pc + 1) == 0xB1 &&
+        rb(z, z->pc + 2) == 0x20 && rb(z, z->pc + 3) == 0xFA) {
+        z->b = 0;
+        z->c = 0;
+        z->a = 0;
+        z->f = ZF | PF;
+        z->pc += 4;
+        z->cyc += 64;
+        return;
+    }
+
     if (op >= 0x40 && op <= 0x7F) {
         if (op == 0x76) { z->halted = true; return; }
         set_reg(z, (op >> 3) & 7, get_reg(z, op & 7));
@@ -104,6 +116,14 @@ void z80_step(z80* const z) {
         case 0x18: d = (int8_t)nextb(z); z->pc += d; z->cyc += 8; break;
         case 0x20: case 0x28: case 0x30: case 0x38:
             d = (int8_t)nextb(z); if (check_cond(z, (op >> 3) & 3)) { z->pc += d; z->cyc += 5; } break;
+        case 0x27: {
+            uint8_t corr = 0, cf = z->f & CF;
+            if ((z->f & HF) || ((z->a & 0x0F) > 9)) corr |= 0x06;
+            if (cf || (z->a > 0x99)) { corr |= 0x60; cf = CF; }
+            z->a = (z->f & NF) ? (z->a - corr) : (z->a + corr);
+            z->f = szp_flags(z->a) | (z->f & NF) | cf;
+            break;
+        }
         case 0x2F: z->a = ~z->a; z->f |= HF | NF; break;
         case 0x37: z->f = (z->f & (SF | ZF | PF)) | CF; break;
         case 0x3F: z->f = (z->f & (SF | ZF | PF)) | ((z->f & CF) ? HF : CF); break;
